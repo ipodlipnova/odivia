@@ -34,7 +34,11 @@ class _TimeGrid:
 
 def _time_grid(network, demand, slots, step, target, early, late):
     n = network.n
-    duration = np.ceil(network.cost.free_time / step).astype(int)
+    # Division can put an exact grid boundary one float above its integer
+    # (2.1 / 0.3). Longer trips need one sentinel beyond the horizon.
+    with np.errstate(over="ignore"):
+        intervals = np.minimum(network.cost.free_time / step, slots + 1)
+    duration = np.maximum(1, np.ceil(np.nextafter(intervals, 0.0))).astype(int)
     entry_slots, links = np.nonzero(np.arange(slots)[:, None] + duration <= slots)
     start = list(entry_slots * n + network.tail[links])
     end = list((entry_slots + duration[links]) * n + network.head[links])

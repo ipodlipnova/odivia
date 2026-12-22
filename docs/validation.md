@@ -4,7 +4,7 @@ The results below are new runs with this package. The reference for the protocol
 
 ## Analytic cases
 
-Run `python -m unittest discover -s tests -v` and the examples from the project root.
+Run `python -m unittest discover -v` and the examples from the project root.
 
 - **Parallel links.** At demand 4 the two flows are 3 and 1. Their marginal responses are $2/3$ and $1/3$. The fraction of trips on each link differs from its marginal response. At demand 1 the derivative of the first flow changes from 1 to $2/3$. The positivity diagnostic is zero at that switch.
 - **Joint equilibrium.** The two-origin, two-destination example in `examples/joint.py` gives congested car volume 0.476204644. Two parallel links split it equally. A second experiment changes the layer scales and mode eligibility.

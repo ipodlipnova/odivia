@@ -1,13 +1,13 @@
 """Joint trip distribution, type choice, mode selection and Wardrop loading."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from scipy.optimize import brentq
 from scipy.special import xlogy
 
 from ._validation import MATRIX_NDIM, is_index, vector
-from .balance import Margins, balance_costs
+from .balance import DEFAULT_BALANCE_TOL, Margins, balance_costs
 from .choice import logsum
 
 
@@ -30,6 +30,26 @@ class Layer:
     gamma: float = 1.0
 
 
+def _snapshot(values):
+    """Copy numeric inputs without retaining aliases to caller-owned arrays."""
+    array = np.asarray(values, dtype=float)
+    return array.shape, array.tobytes()
+
+
+def _scenario_key(network, layers, attractions, modes, times):
+    # The network owns the cost law. Record its evaluated costs as well, so
+    # changes inside a custom law that affect the base travel times are visible.
+    populations = tuple(
+        (
+            _snapshot(layer.productions),
+            float(layer.gamma),
+            tuple((tuple(user.modes), _snapshot(user.access)) for user in layer.types),
+        )
+        for layer in layers
+    )
+    return network, populations, _snapshot(attractions), _snapshot(modes), _snapshot(times)
+
+
 @dataclass(frozen=True)
 class JointEquilibrium:
     trips: tuple[np.ndarray, ...]  # layer -> [type, origin, destination]
@@ -38,6 +58,11 @@ class JointEquilibrium:
     gap: float
     potentials: np.ndarray
     converged: bool
+    _scenario: tuple | None = field(default=None, repr=False, compare=False, kw_only=True)
+
+    def _check_scenario(self, network, layers, attractions, modes, times):
+        if self._scenario != _scenario_key(network, layers, attractions, modes, times):
+            raise ValueError("the equilibrium belongs to a different or changed scenario")
 
     @property
     def flow(self):
@@ -163,6 +188,8 @@ class _JointOracle:
         demand = demand.reshape(len(self.layers), self.network.n, self.network.n)
         trips = tuple(prob * volume for prob, volume in zip(shares, demand, strict=True))
         for by_type, access, volume, modes in zip(trips, self.access, demand, choices, strict=True):
+            if not np.allclose(by_type.sum(0), volume, rtol=DEFAULT_BALANCE_TOL, atol=0):
+                raise FloatingPointError("type choice failed to conserve OD volumes")
             reachable = np.isfinite(np.take_along_axis(distances, modes, axis=0))
             if ((by_type == 0) & (volume > 0) & np.isfinite(access) & reachable).any():
                 raise FloatingPointError("type weights underflowed; check entropy scales")
@@ -186,6 +213,16 @@ class _JointOracle:
         for edges, weights in self.splits:
             mode_flows[:, edges] = mode_flows[:, edges].sum(1, keepdims=True) * weights
         return _Loading(trips, mode_trips, mode_flows)
+
+    def check_balances(self, loading):
+        """Check the final iterate, including any interpolation and mode aggregation."""
+        departures = np.stack([trips.sum(axis=(0, 2)) for trips in loading.trips])
+        arrivals = loading.mode_trips.sum(axis=(0, 1))
+        tolerance = self.productions.sum() * DEFAULT_BALANCE_TOL
+        if not np.allclose(departures, self.productions, atol=tolerance, rtol=0):
+            raise FloatingPointError("joint assignment failed to conserve productions")
+        if not np.allclose(arrivals, self.attractions, atol=tolerance, rtol=0):
+            raise FloatingPointError("joint assignment failed to conserve attractions")
 
     def choice_value(self, loading):
         return sum(
@@ -233,6 +270,7 @@ def solve_joint(network, layers, attractions, modes, *, tol=1e-8, max_iter=DEFAU
         if not np.isfinite(gap) or gap < -max(tol, _GAP_ROUNDOFF * abs(history[-1])):
             raise ArithmeticError("invalid joint gap; check numerical scaling")
         if gap <= tol or iteration == max_iter:
+            oracle.check_balances(current)
             return JointEquilibrium(
                 current.trips,
                 current.mode_trips,
@@ -240,6 +278,7 @@ def solve_joint(network, layers, attractions, modes, *, tol=1e-8, max_iter=DEFAU
                 max(gap, 0.0),
                 np.array(history),
                 gap <= tol,
+                _scenario=_scenario_key(network, layers, attractions, modes, times),
             )
         step = oracle.line_search(current, candidate)
         current = current.interpolate(candidate, step)

@@ -38,7 +38,7 @@ print(scores)
 print(response.adjoint(edge[2])["gamma"])
 ```
 
-`JointScenario.solve()` returns the ordinary joint equilibrium. `linearize()` solves once and factors the local system. `JointResponse(case, eq)` can reuse an existing converged solution of the **same unchanged scenario**. The caller must ensure that the inputs match. A gap and balance check alone cannot establish that the equilibrium is correct for changed costs.
+`JointScenario.solve()` returns the ordinary joint equilibrium. `linearize()` solves once and factors the local system. `JointResponse(case, eq)` can reuse an existing converged solution of the **same unchanged scenario**. Reuse requires the same `Network` instance. The result stores a snapshot of the population inputs, mode masks, attractions and equilibrium times. A mismatch raises `ValueError`. Keep custom link cost parameters fixed between solving and linearization, including parameters that change only slopes. Re-solve after any edit.
 
 ## Method and limits
 
@@ -70,7 +70,7 @@ $$
 
 `forward` returns signed changes to layer and type volumes, aggregate OD demand, trips by mode and link flow. `adjoint(r)` computes the gradients of a scalar objective with link gradient $r$ using the transpose of the same sparse system. No dense link-by-cell Jacobian is needed.
 
-For the supplied base case, a unit increase in A–C waiting time has a local car derivative of +2.51034 and a transit derivative of −5.35429 trips per minute. Total A–C demand changes by −2.84396 trips per minute. The balances redistribute the difference to other OD cells. Central differences with steps 0.01 minute and 0.01 capacity unit gave relative flow derivative errors of $8.2\cdot10^{-7}$ and $3.3\cdot10^{-6}$ on the development machine. Tests also cover both entropy scales, access cost, conservation, transpose consistency and rejected ties.
+For the supplied base case, a unit increase in A–C waiting time has a local car derivative of +2.51034 and a transit derivative of −5.35429 trips per minute. Total A–C demand changes by −2.84396 trips per minute. The balances redistribute the difference to other OD cells. Central differences with steps 0.01 minute and 0.01 capacity unit gave relative flow derivative errors of $6.0\cdot10^{-7}$ and $5.5\cdot10^{-6}$ on the development machine. Tests also cover both entropy scales, access cost, conservation, transpose consistency and rejected ties.
 
 An unconverged base, ambiguous shortest route or mode, inconsistent totals, or a route loading that fails to reproduce the base flow causes an exception. Positive support and a stable branch remain assumptions. Check cells and routes again for finite perturbations. Network edits, switches, multiple active routes within a type and changing margins require separate analysis. Explicit sparse factorization and all-pairs shortest paths limit scale.
 

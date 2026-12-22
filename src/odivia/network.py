@@ -161,7 +161,11 @@ class Network:
         return distance, predecessors
 
     def load(self, demand, parents):
-        """Load a chosen shortest-path forest without building a routing Jacobian."""
+        """Load trips using the predecessor edge IDs returned by shortest."""
+        demand = demand_matrix(demand, self.n)
+        parents = np.asarray(parents)
+        if parents.shape != demand.shape or parents.dtype.kind not in "iu":
+            raise ValueError("expected an integer predecessor matrix matching demand")
         origins, destinations = np.nonzero(demand)
         trips = demand[origins, destinations]
         flow = np.zeros(self.m)
@@ -171,6 +175,11 @@ class Network:
             edges = parents[origins, destinations]
             if (edges < 0).any():
                 raise ValueError("positive demand for an unreachable destination")
+            if (edges >= self.m).any():
+                raise ValueError("predecessor edge ID out of range")
+            edges = edges.astype(np.intp, copy=False)
+            if (self.head[edges] != destinations).any():
+                raise ValueError("predecessor edge does not enter the expected node")
             flow += np.bincount(edges, weights=trips, minlength=self.m)
             destinations = self.tail[edges]
             keep = destinations != origins

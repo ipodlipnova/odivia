@@ -1,5 +1,5 @@
 include LICENSE AUTHORS.md CREDITS.md CITATION.cff CHANGELOG.md CONTRIBUTING.md ROADMAP.md
-include requirements.txt requirements-dev.txt
+include requirements.txt requirements-dev.txt test_all.py
 recursive-include docs *.md
 recursive-include examples *.py
 recursive-include tests *.py

@@ -5,7 +5,7 @@ import numpy as np
 from numpy.testing import assert_allclose
 from scipy.sparse.linalg import splu
 
-from odivia import BPR, Network, Sensitivity, solve
+from odivia import BPR, Network, Sensitivity, active_edges, solve
 
 
 def parallel():
@@ -57,6 +57,27 @@ class AssignmentTests(unittest.TestCase):
         isolated = Network(2, [], [], BPR(1, 1))
         self.assertEqual(Sensitivity(solve(isolated, one_od(0))).jacobian().shape, (0, 4))
 
+    def test_load_validates_trips_and_parent_matrix(self):
+        net = parallel()
+        _, parents = net.shortest(net.cost.free_time)
+        for amount in (-1, np.nan, np.inf):
+            with self.subTest(amount=amount), self.assertRaises(ValueError):
+                net.load(one_od(amount), parents)
+        for invalid in (parents[:1], parents.astype(bool), parents.astype(float)):
+            with self.subTest(parents=invalid), self.assertRaises(ValueError):
+                net.load(one_od(1), invalid)
+        assert_allclose(net.load(one_od(1).tolist(), parents.tolist()), [1, 0])
+
+    def test_predecessor_must_enter_the_current_node(self):
+        net = Network(3, [0, 0], [1, 2], BPR(10, 1))
+        demand = np.zeros((3, 3))
+        demand[0, 2] = 3
+        _, parents = net.shortest(net.cost.free_time)
+        for edge in (0, net.m, -1):
+            parents[0, 2] = edge
+            with self.subTest(edge=edge), self.assertRaises(ValueError):
+                net.load(demand, parents)
+
     def test_paths_and_removal(self):
         net = parallel()
         eq = solve(net, one_od(4), method="paths", tol=1e-13)
@@ -68,6 +89,50 @@ class AssignmentTests(unittest.TestCase):
 
 
 class SensitivityTests(unittest.TestCase):
+    def test_assignment_gap_alone_does_not_certify_the_active_graph(self):
+        eq = solve(parallel(), one_od(3))
+        self.assertTrue(eq.converged)
+        with self.assertRaisesRegex(ValueError, "active graph"):
+            Sensitivity(eq)
+        with self.assertWarnsRegex(RuntimeWarning, "active graph"):
+            Sensitivity(eq, allow_inexact=True)
+
+    def test_excess_cost_detects_incompatible_flows_when_every_link_is_covered(self):
+        # The two intermediate nodes also produce trips, so both downstream
+        # links are active for some origin, even with an inaccurate split at 0.
+        network = Network(4, [0, 0, 1, 2], [1, 2, 3, 3], BPR(1, [0.5, 1, 0.5, 1], [0, 0, 2, 2], 1))
+        trips = np.zeros((4, 4))
+        trips[:3, 3] = [3, 0.2, 0.1]
+        eq = solve(network, trips)
+        self.assertTrue(eq.converged)
+        self.assertTrue(active_edges(network, eq.times).any(0).all())
+        with self.assertRaisesRegex(ValueError, "active graph"):
+            Sensitivity(eq)
+        refined = solve(network, trips, method="paths", tol=1e-13)
+        Sensitivity(refined)
+
+    def test_refined_parallel_derivative(self):
+        eq = solve(parallel(), one_od(3), method="paths", tol=1e-13)
+        assert_allclose(eq.flow, [7 / 3, 2 / 3])
+        response = Sensitivity(eq, eta=0)
+        expected = [2 / 3, 1 / 3]
+        assert_allclose(response.forward(one_od(1)), expected)
+        assert_allclose(response.jacobian()[:, 1], expected)
+        self.assertAlmostEqual(response.adjoint([1, 0])[0, 1], expected[0])
+
+    def test_selected_columns_preserve_order_duplicates_and_zeros(self):
+        network = Network(3, [0, 1], [1, 2], BPR(2, 3))
+        trips = np.zeros((3, 3))
+        trips[0, 2] = 1
+        response = Sensitivity(solve(network, trips))
+        pairs = [(1, 2), (0, 2), (2, 0), (0, 0), (1, 2)]
+        expected = response.jacobian()[:, [5, 2, 6, 0, 5]]
+        assert_allclose(response.jacobian(batch=2, pairs=pairs), expected)
+        self.assertEqual(response.jacobian(pairs=[]).shape, (2, 0))
+        for pair in [(True, 1), (-1, 0), (2, 3), (0, 1.0)]:
+            with self.subTest(pair=pair), self.assertRaises(ValueError):
+                response.jacobian(pairs=[pair])
+
     def test_derivative_is_not_routing_share(self):
         net, d = parallel(), one_od(4)
         eq = solve(net, d, method="paths")

@@ -1,6 +1,7 @@
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import numpy as np
 from numpy.testing import assert_allclose
@@ -13,11 +14,13 @@ from odivia import (
     UserType,
     distribute,
     logsum,
+    nested_logsum,
     read_network,
     read_od,
     read_trips,
     recover,
     schedule,
+    share_jacobian,
     solve,
     solve_joint,
 )
@@ -41,6 +44,38 @@ class ChoiceTests(unittest.TestCase):
         value, p = logsum([[np.inf, np.inf], [1e4, np.inf]])
         self.assertTrue(np.isinf(value[0]))
         assert_allclose(p, [[0, 0], [1, 0]])
+
+    def test_shares_are_invariant_to_large_common_costs(self):
+        for cost in (1.0, 1e8, 1e16):
+            with self.subTest(cost=cost):
+                _, shares = logsum([cost, cost, np.inf])
+                assert_allclose(shares, [0.5, 0.5, 0], atol=1e-14, rtol=0)
+                assert_allclose(share_jacobian(shares).sum(0), 0, atol=1e-14)
+                _, nested = nested_logsum([cost] * 3, [0, 0, 1], [1, 1])
+                assert_allclose(nested, np.full(3, 1 / 3), atol=1e-14, rtol=0)
+
+    def test_small_entropy_scale_preserves_fixed_totals(self):
+        network = Network(2, [0], [1], BPR(1000, 10, alpha=0))
+        layer = Layer([1000, 0], (UserType((0,)), UserType((0,))), gamma=1e-15)
+        result = solve_joint(network, [layer], [0, 1000], [[True]])
+        self.assertTrue(result.converged)
+        assert_allclose(result.trips[0][:, 0, 1], [500, 500])
+        assert_allclose(result.flow, [1000])
+        assert_allclose(result.demand, [[0, 1000], [0, 0]])
+
+    def test_joint_solver_rejects_lost_mass_even_if_gap_would_be_zero(self):
+        network = Network(2, [0], [1], BPR(10, 1, alpha=0))
+        layer = Layer([10, 0], (UserType((0,)), UserType((0,))))
+
+        def invalid_shares(*args, **kwargs):
+            cost, shares = logsum(*args, **kwargs)
+            return cost, 2 * shares
+
+        with (
+            patch("odivia.hierarchy.logsum", invalid_shares),
+            self.assertRaisesRegex(FloatingPointError, "conserve"),
+        ):
+            solve_joint(network, [layer], [0, 10], [[True]])
 
     def test_one_cost_moves_four_cells(self):
         for scales in [(1, 1), (1, 2)]:
@@ -131,16 +166,43 @@ class RecoveryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             recover(self.net, self.initial, -y, self.mask)
 
+    def test_partial_options_keep_the_path_solver(self):
+        network = Network(2, [0, 0], [1, 1], BPR(1, [1, 2], 1, 1))
+        args = (network, [[0, 3], [0, 0]], [2, 1], [True, True])
+        baseline = recover(*args, steps=1)
+        for settings in ({}, {"max_iter": 300}, {"method": "paths"}):
+            result = recover(*args, steps=1, assignment=settings)
+            assert_allclose(result.best.flow, baseline.best.flow)
+            assert_allclose(result.active_counts, [2])
+        explicit = recover(*args, steps=0, assignment={"method": "fw"})
+        self.assertEqual(explicit.best.iterations, solve(network, args[1]).iterations)
+
     def test_inexact_opt_in(self):
         g = Network(2, [0, 0], [1, 1], BPR(1, [1, 2], 1, 1))
         args = (g, [[0, 4], [0, 0]], [3, 1], [True, True])
         with self.assertRaises(RuntimeError):
             recover(*args, assignment={"max_iter": 0}, steps=1)
-        result = recover(*args, assignment={"max_iter": 0}, steps=1, allow_inexact=True)
+        with self.assertWarnsRegex(RuntimeWarning, "active graph"):
+            result = recover(*args, assignment={"max_iter": 0}, steps=1, allow_inexact=True)
         self.assertEqual(result.unconverged, 2)
 
 
 class ScheduleTests(unittest.TestCase):
+    def test_grid_is_invariant_to_a_change_of_time_unit(self):
+        for duration, step in [(7.0, 1.0), (2.1, 0.3), (0.07, 0.01)]:
+            with self.subTest(duration=duration, step=step):
+                net = Network(2, [0], [1], BPR(10 / step, duration))
+                result = schedule(net, [[0, 1], [0, 0]], slots=7, step=step, target=duration)
+                self.assertAlmostEqual(result.objective / step, 7.0)
+                self.assertAlmostEqual(result.arrivals[7, 1], 1.0)
+
+    def test_true_overrun_requires_an_extra_slot(self):
+        net = Network(2, [0], [1], BPR(100, 2.100001))
+        with self.assertRaises(ValueError):
+            schedule(net, [[0, 1], [0, 0]], slots=7, step=0.3, target=2.1)
+        result = schedule(net, [[0, 1], [0, 0]], slots=8, step=0.3, target=2.1)
+        self.assertAlmostEqual(result.arrivals[8, 1], 1.0)
+
     def test_shadow_price_and_conservation(self):
         g = Network(2, [0], [1], BPR(1, 1))
         d = [[0, 1.5], [0, 0]]

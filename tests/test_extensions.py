@@ -1,13 +1,14 @@
 """Extension contracts on small networks with analytical solutions."""
 
 import unittest
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from unittest.mock import patch
 
 import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
 
 from odivia import BPR, Layer, Network, Sensitivity, UserType, recover, solve, solve_joint
-from odivia.experimental import JointScenario, ODBounds, sensor_scores
+from odivia.experimental import JointResponse, JointScenario, ODBounds, sensor_scores
 
 
 @dataclass(frozen=True)
@@ -83,6 +84,22 @@ class CostLawTests(unittest.TestCase):
         self.assertTrue(result.converged)
         assert_allclose(result.flow, [3, 1])
 
+    def test_integer_gradient_is_a_valid_affine_law(self):
+        cost = AffineCost(np.ones(2), np.array([1, 3]), np.full(2, 10))
+        net = Network(2, [0, 0], [1, 1], cost)
+        result = solve(net, self.demand, method="paths")
+        assert_allclose(Sensitivity(result, eta=0).forward(self.demand / 4), [0.75, 0.25])
+
+    def test_invalid_cost_gradient_is_rejected_before_factorization(self):
+        eq = solve(self.network, self.demand, method="paths")
+        for slopes in ([np.nan, 3], [-1, 3], [1, 3, 4]):
+            with (
+                self.subTest(slopes=slopes),
+                patch.object(AffineCost, "gradient", return_value=np.array(slopes)),
+                self.assertRaisesRegex(ValueError, "link slopes"),
+            ):
+                Sensitivity(eq)
+
     def test_capacity_derivative_is_specific_to_the_law(self):
         # With one route per mode, the joint response is well defined.
         layers = (Layer(np.array([4.0, 0.0]), (UserType((0,)), UserType((1,)))),)
@@ -113,6 +130,23 @@ class InputAndStateTests(unittest.TestCase):
                 layer = Layer(np.array([1.0, 0.0]), (UserType((invalid,)),))
                 with self.assertRaises(ValueError):
                     solve_joint(network, [layer], [0, 1], [[True]])
+
+    def test_reusing_an_equilibrium_requires_the_original_scenario(self):
+        network = Network(2, [0, 0], [1, 1], BPR(100, [1, 3], alpha=0))
+        access = np.zeros(2)
+        layer = Layer([10, 0], (UserType((0,), access), UserType((1,))))
+        case = JointScenario(network, (layer,), np.array([0, 10]), np.eye(2, dtype=bool))
+        old = case.solve()
+        JointResponse(case, old)
+        new = replace(case, layers=(replace(layer, gamma=2),))
+        with self.assertRaisesRegex(ValueError, "scenario"):
+            JointResponse(new, old)
+        change = new.linearize().forward(time=[1, 0])
+        share = 1 / (1 + np.exp(-1))
+        self.assertAlmostEqual(change.flow[0], -5 * share * (1 - share))
+        access[0] = 0.25
+        with self.assertRaisesRegex(ValueError, "scenario"):
+            JointResponse(case, old)
 
     def test_repeated_fits_have_independent_moments(self):
         network = Network(4, [0, 0, 1, 1], [2, 3, 2, 3], BPR(10, 1))

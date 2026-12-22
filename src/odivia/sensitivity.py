@@ -1,5 +1,7 @@
 """Fixed-active-set differentiation of Wardrop flows (Proposition 2.15)."""
 
+import warnings
+
 import numpy as np
 from scipy import sparse as sp
 from scipy.optimize import linprog
@@ -7,9 +9,35 @@ from scipy.sparse.linalg import splu
 
 from ._active import DEFAULT_ACTIVE_ATOL, OriginFlows
 from ._active import active_edges as active_edges
-from ._validation import demand_matrix, vector
+from ._validation import demand_matrix, is_index, vector
 
 DEFAULT_REGULARIZATION = 1e-10  # Diagonal shift on disaggregated origin flows.
+
+
+def _check_support(equilibrium, active, atol, allow_inexact):
+    """Check two necessary conditions before using a fixed shortest-path graph."""
+    flow = equilibrium.flow
+    if not flow.size or not flow.any():
+        return
+
+    # A loaded link must be active for at least one origin that produces trips.
+    producing = equilibrium.demand.any(axis=1)
+    covered = np.any(active, axis=0, where=producing[:, None])
+    roundoff = np.finfo(float).eps * max(active.shape)
+    uncovered = (flow > roundoff * flow.max()) & ~covered
+
+    # With a compatible decomposition, summing arc slacks along all used
+    # paths bounds the total excess cost by atol times the sum of link flows.
+    cost = flow @ equilibrium.times
+    excess = equilibrium.gap * cost
+    if uncovered.any() or excess > atol * flow.sum() + roundoff * cost:
+        message = (
+            "equilibrium flows are incompatible with the active graph at this tolerance. "
+            "Refine the assignment, for example with method='paths' and a tighter tol"
+        )
+        if not allow_inexact:
+            raise ValueError(message)
+        warnings.warn(message, RuntimeWarning, stacklevel=3)
 
 
 class Sensitivity:
@@ -17,7 +45,9 @@ class Sensitivity:
 
     Use at a resolved equilibrium with stable shortest paths. A positive eta
     gives the Tikhonov-regularized linear response. Neither the regularization
-    nor a successful solve proves differentiability. See docs/methods.md.
+    nor a successful solve proves differentiability. The default checks necessary
+    conditions for a compatible flow decomposition. For the full LP diagnostic
+    use positivity_margin(). See docs/methods.md.
     """
 
     def __init__(
@@ -40,13 +70,14 @@ class Sensitivity:
         self.n = net.n
         operators = OriginFlows.from_times(net, equilibrium.times, atol)
         self.active = operators.active
+        _check_support(equilibrium, self.active, atol, allow_inexact)
         self.size = operators.links.size
         self.reachable = operators.reachable
         # The origin balance is redundant. Unreachable nodes have no inflows.
         self.pairs = np.flatnonzero(self.reachable)
         self.S = operators.aggregation
         self.C = operators.conservation[self.pairs]
-        slopes = net.cost.gradient(equilibrium.flow)
+        slopes = vector(net.cost.gradient(equilibrium.flow), net.m, "link slopes")
         self.min_slope = np.min(slopes[operators.links], initial=np.inf)
         curvature = self.S.T @ sp.diags(slopes, shape=(net.m, net.m)) @ self.S
         regularized = curvature + eta * sp.eye(self.size, format="csc")
@@ -77,16 +108,38 @@ class Sensitivity:
             gradient.flat[self.pairs] = -multipliers
         return gradient
 
-    def jacobian(self, batch=32):
-        """Return dense G with column i*n+j for pair (i,j). Structural columns are zero."""
-        if not isinstance(batch, int) or batch < 1:
+    def _selected_columns(self, pairs):
+        """Map requested output columns to the compact conservation rows."""
+        indices = []
+        for origin, destination in pairs:
+            if not (is_index(origin, self.n) and is_index(destination, self.n)):
+                raise ValueError("expected zero-based integer OD pairs within the network")
+            indices.append(int(origin) * self.n + int(destination))
+        indices = np.asarray(indices, dtype=np.intp)
+        columns = np.flatnonzero(self.reachable.ravel()[indices])
+        rows = np.searchsorted(self.pairs, indices[columns])
+        return len(indices), columns, rows
+
+    def jacobian(self, batch=32, *, pairs=None):
+        """Return all columns of G or just the requested (origin, destination) pairs.
+
+        With pairs=None column i*n+j represents (i,j). A supplied sequence keeps
+        its order and duplicates. Diagonal and unreachable columns are zero.
+        Only the requested output and a batch of right-hand sides are allocated.
+        """
+        if not isinstance(batch, int) or isinstance(batch, bool) or batch < 1:
             raise ValueError("batch must be a positive integer")
-        jacobian = np.zeros((self.S.shape[0], self.n**2))
-        for start in range(0, len(self.pairs), batch):
-            batch_indices = np.arange(start, min(start + batch, len(self.pairs)))
-            rhs = np.zeros((self.K.shape[0], len(batch_indices)), order="F")
-            rhs[self.size + batch_indices, np.arange(len(batch_indices))] = -1
-            jacobian[:, self.pairs[batch_indices]] = self.S @ self._lu.solve(rhs)[: self.size]
+        if pairs is None:
+            width, columns, rows = self.n**2, self.pairs, np.arange(self.pairs.size)
+        else:
+            width, columns, rows = self._selected_columns(pairs)
+        jacobian = np.zeros((self.S.shape[0], width))
+        for start in range(0, len(rows), batch):
+            block = slice(start, start + batch)
+            count = len(rows[block])
+            rhs = np.zeros((self.K.shape[0], count), order="F")
+            rhs[self.size + rows[block], np.arange(count)] = -1
+            jacobian[:, columns[block]] = self.S @ self._lu.solve(rhs)[: self.size]
         return jacobian
 
     def zero_demand_leaves(self):

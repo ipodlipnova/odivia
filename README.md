@@ -52,7 +52,9 @@ print(response.forward([[0, 1], [0, 0]]))   # [0.66666667 0.33333333]
 print(response.adjoint([1, 0])[0, 1])        # 0.6666666666666666
 ```
 
-The solver uses one sparse factorization for forward and adjoint calculations. Inspect `eq.gap` and check the active routes under perturbation. See [the mathematical specification](docs/methods.md) for indexing, hypotheses and numerical limitations.
+For a few OD pairs, use `response.jacobian(pairs=[(0, 1)])`. This allocates one column per requested pair. Calling `jacobian()` with no arguments builds the full dense matrix.
+
+A small assignment gap alone does not guarantee reliable derivatives. If `Sensitivity` reports an incompatible active graph, refine the assignment before taking a derivative. The solver uses one sparse factorization for forward and adjoint calculations. Inspect `eq.gap` and check the active routes under perturbation. See [the mathematical specification](docs/methods.md) for indexing, hypotheses and numerical limitations.
 
 ## Methods and experiments
 
@@ -72,8 +74,7 @@ The experimental API adds [demand bounds](examples/junction.py), a [local foreca
 Run both offline test suites from the repository root.
 
 ```bash
-python -m unittest discover -s tests -v
-python -m unittest discover -s examples/sensors -v
+python -m unittest discover -v
 ```
 
 The GitHub Actions workflow in `.github/workflows/tests.yml` builds a source distribution and wheel and runs both suites on Python 3.10 through 3.14.

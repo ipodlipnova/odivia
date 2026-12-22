@@ -92,6 +92,14 @@ def _validate_parameters(gradient, steps, gamma, decay, rate):
         raise ValueError("nonfinite recovery parameter")
 
 
+def _assignment_options(assignment):
+    """Override settings within the chosen method, keeping its own defaults."""
+    overrides = {} if assignment is None else dict(assignment)
+    if overrides.get("method", "paths") == "paths":
+        return _PATH_ASSIGNMENT | overrides
+    return overrides  # solve supplies the Frank-Wolfe defaults and validates the method.
+
+
 def recover(
     network,
     initial,
@@ -114,8 +122,8 @@ def recover(
     """Fit counts on masked edges. Preserve the initial row/column sums.
 
     Unmeasured entries may be NaN. Only supported OD entries are updated.
-    Defaults use high-accuracy path assignment. Pass assignment=dict(method="fw",
-    max_iter=200, tol=5e-5) for the thesis schedule. The best evaluated
+    Partial assignment settings override the high-accuracy path defaults.
+    Pass assignment={"method": "fw"} for Frank-Wolfe defaults. The best evaluated
     objective includes step zero. No monotonicity of Adam is assumed.
     """
     _validate_parameters(gradient, steps, gamma, decay, rate)
@@ -125,7 +133,7 @@ def recover(
     support = margins.support
     if (demand[support] == 0).any():
         demand = margins.project(demand, tol=ipf_tol, max_iter=ipf_limit)
-    options = _PATH_ASSIGNMENT if assignment is None else dict(assignment)
+    options = _assignment_options(assignment)
     optimizer = _Adam(demand)
     objectives, gaps, active_counts = [], [], []
     unconverged = 0

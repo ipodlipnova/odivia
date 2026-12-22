@@ -155,6 +155,7 @@ class JointResponse:
         ):
             raise ValueError("the equilibrium dimensions do not match this scenario")
         times = network.cost(equilibrium.flow)
+        equilibrium._check_scenario(network, case.layers, case.arrivals, case.modes, times)
         trees = [network.shortest(times, mode) for mode in case.modes]
         cells, values, scales, edges, columns, routes = [], [], [], [], [], []
         for cell, volume, scale in _positive_cells(case, equilibrium, feasibility_tol):
@@ -182,7 +183,7 @@ class JointResponse:
             (np.log(values), (np.arange(len(cells)), layer_ids)),
             shape=(len(cells), len(case.layers)),
         )
-        slope = network.cost.gradient(equilibrium.flow)
+        slope = vector(network.cost.gradient(equilibrium.flow), network.m, "link slopes")
         derivative = getattr(network.cost, "capacity_derivative", None)
         if not callable(derivative):
             raise TypeError("JointResponse requires a cost law with capacity_derivative(flow)")

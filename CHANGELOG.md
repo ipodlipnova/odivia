@@ -1,6 +1,15 @@
 # Release notes
 
-## Unreleased
+## 0.3.1 · Numerical safeguards
+
+- Check that loaded links and the total excess travel cost are compatible with the active graph before computing sensitivities. Inexact calculations require an explicit opt-in when a check fails.
+- Compute selected columns with `Sensitivity.jacobian(pairs=...)`. Validate slopes from custom link costs, including integer-valued derivatives.
+- Normalize logit shares before restoring the common cost offset. Check type volumes and the final joint balances. Reject reuse of an equilibrium from a different scenario in `JointResponse`.
+- Keep the path solver when overriding only part of the assignment settings in `recover`. Validate demand and predecessor edges in `Network.load`.
+- Treat a duration one floating-point step above an integer as a grid boundary when scheduling trips.
+- Run the full suite with `python -m unittest discover`. Test minimum dependencies on Python 3.10 with NumPy 1.24.0 and SciPy 1.11.1.
+
+### Architecture and tooling
 
 - Support separable cost laws through the LinkCost protocol, including link removal and optional derivatives with respect to capacity.
 - Share shortest-path and conservation operators between sensitivity analysis and OD bounds. Keep the two formulations’ different row selections.

@@ -75,11 +75,17 @@ $$
 
 `Sensitivity` factors this sparse matrix once using SuperLU. `forward` accepts one OD direction. `jacobian` solves in batches, with column `i*n+j`. Diagonal and unreachable columns are structural zeros. A nonzero perturbation of an unreachable pair is rejected. For link residual $r$, `adjoint` solves $K_\eta^\top(p,q)=(S^\top r,0)$ and returns the OD reshape of $B^\top q$. Thus the sign on the retained dual variables is negative.
 
+Before factorization, `Sensitivity` checks two necessary conditions. Every link with flow above roundoff must be active for at least one origin with trips. The total excess cost must be at most `atol` times the sum of link flows, up to roundoff. The latter follows by summing the shortest-path slacks weighted by origin flows. A failure raises `ValueError` by default. Refine the solve, for example with `method="paths", tol=1e-13` on small networks. Passing `allow_inexact=True` permits the calculation with a warning when a support check fails.
+
+`jacobian(pairs=[(i, j), (k, l)])` returns two columns in that order. Repeated pairs are allowed. The output for $p$ requested pairs is $m$ by $p$. Without `pairs` the dense output is $m$ by $n^2$, even with a small batch size.
+
 The conditions of Proposition 2.15 include differentiability and strict increase of link costs, existence of the directional derivative, a stable active subgraph and positive origin flow on each active arc. Zero base flow may require one-sided constraints. The equality system alone cannot decide which directions remain feasible. `positivity_margin()` checks whether the aggregate flow admits an origin decomposition with a positive lower bound on every active arc. It solves an extra linear program. An infeasible LP can indicate an inaccurate equilibrium. This diagnostic cannot certify active-set stability.
 
 A positive `eta` resolves nonuniqueness in the disaggregated variables and perturbs the result. Its default $10^{-10}$ is a numerical choice in this implementation. Check the effect of scaling and repeat near-sensitive calculations with other values. Use zero only if the unregularized saddle matrix is nonsingular.
 
 ## Recovery
+
+By default `recover` uses `method="paths"` with `tol=1e-14` and `max_iter=300`. Partial settings such as `assignment={"max_iter": 500}` only replace the specified fields. Use `assignment={"method": "fw"}` to select the Frank–Wolfe defaults, then override the tolerance or budget as needed.
 
 `recover` infers the marginals from the supplied initial matrix. The admissible cells combine reachability, a zero diagonal and an optional support mask. `Margins` checks feasibility by a transportation LP. It removes forced zeros using strongly connected components of the residual graph. Free entries are clipped before iterative proportional fitting (IPF), which stops at an absolute margin tolerance.
 

@@ -11,6 +11,17 @@ from odivia import distribute, logsum, nested_logsum, share_jacobian, solve_entr
 
 
 class ChoiceTests(unittest.TestCase):
+    def test_common_cost_and_utility_shifts_preserve_choice(self):
+        cost = [1.0, 1.0, 1.0]
+        _, expected = logsum(cost, beta=[0, 1, 0])
+        _, actual = logsum([1e16] * 3, beta=[0, 1, 0])
+        assert_allclose(actual, expected)
+        _, expected = logsum([1.0, 2.0, 3.0])
+        _, actual = logsum([1.0, 2.0, 3.0], beta=1e16)
+        assert_allclose(actual, expected)
+        _, nested = nested_logsum(cost, [0, 0, 1], [1, 1], beta=1e16)
+        assert_allclose(nested, np.full(3, 1 / 3))
+
     def test_scale_one_matches_flat_logit(self):
         cost = [[3.0, 1.0, 6.0], [2.0, np.inf, np.inf], [np.inf] * 3]
         opts = {"alpha": 0.3, "beta": [0.1, 0.3, -0.5], "level": 1.5}

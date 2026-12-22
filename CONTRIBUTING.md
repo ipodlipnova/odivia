@@ -27,10 +27,9 @@ python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements-dev.txt
 python -m pip check
-ruff check src examples tests
-ruff format --check src examples tests
-python -m unittest discover -s tests -v
-python -m unittest discover -s examples/sensors -v
+ruff check src examples tests test_all.py
+ruff format --check src examples tests test_all.py
+python -m unittest discover -v
 python examples/sensors/experiment.py
 python -m build
 ```
@@ -41,7 +40,7 @@ Keep runtime dependency specifications in [requirements.txt](requirements.txt). 
 
 Use descriptive names for network indices, physical quantities and iteration state. Short symbols such as `S` and `C` follow the equations in [the methods guide](docs/methods.md). Give numerical cutoffs names and units. Keep solver defaults close to their method and experiment-specific values in the corresponding example.
 
-Ruff reads [pyproject.toml](pyproject.toml). Use `ruff format src examples tests` to apply formatting. Review suggested fixes involving NumPy arrays for changes to broadcasting or indexing.
+Ruff reads [pyproject.toml](pyproject.toml). Use `ruff format src examples tests test_all.py` to apply formatting. Review suggested fixes involving NumPy arrays for changes to broadcasting or indexing.
 
 ## Review checklist
 
