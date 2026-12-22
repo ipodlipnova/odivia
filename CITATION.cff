@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+type: software
+title: Odivia
+version: "0.3.0"
+message: "Cite this software version and the research behind the methods you used. This project builds on pytraffic by Ilya Zabara and contributors."
+authors:
+  - family-names: Podlipnova
+    given-names: Irina V.
+license: MIT
+keywords:
+  - transport modelling
+  - traffic equilibrium
+  - discrete choice
+  - origin-destination estimation
+references:
+  - type: software
+    title: pytraffic
+    authors:
+      - family-names: Zabara
+        given-names: Ilya
+    repository-code: https://github.com/zabara-id/pytraffic
+    commit: ed656322d4117feeec6def32d7e0d17cafa8d048
