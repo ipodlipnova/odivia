@@ -1,0 +1,3 @@
+# Runtime dependencies. Setuptools reads these entries when building Odivia.
+numpy>=1.24
+scipy>=1.11

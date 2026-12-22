@@ -18,6 +18,23 @@ Copy these fields into a short document in `docs/` and link it from the README. 
 | Reproduction | Command, seeds, environment, expected output and known discrepancies |
 | Distribution | Terms for code, data and figures, attribution and permission to redistribute |
 
+## Development setup
+
+Start at the repository root with a virtual environment. The development requirements install Odivia in editable mode, its runtime dependencies and the build tool. The tests use the standard library.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-dev.txt
+python -m pip check
+python -m unittest discover -s tests -v
+python -m unittest discover -s examples/sensors -v
+python examples/sensors/experiment.py
+python -m build
+```
+
+Keep runtime dependency specifications in [requirements.txt](requirements.txt). The package metadata reads this file. The build writes a source distribution and a wheel to the ignored `dist/` directory.
+
 ## Review checklist
 
 - Expose convergence and feasibility information alongside numerical results. Keep model parameters, numerical stabilization and inverse-problem penalties separately named.
@@ -26,9 +43,4 @@ Copy these fields into a short document in `docs/` and link it from the README. 
 - Keep small deterministic tests offline. Put longer runs in `examples/` with a documented protocol. Check that results do not depend on untracked files.
 - Keep private data, submission drafts and third-party code without redistribution rights outside the release. Preserve the license and credit of the original project.
 
-```bash
-python -m pip install -e .
-python -m unittest discover -s tests -v
-python -m unittest discover -s examples/sensors -v
-python examples/sensors/experiment.py
-```
+For a numerical bug, provide a minimal synthetic example, the expected and observed results, tolerances, solver status and dependency versions. Remove any private inputs and identifying paths before sharing it.

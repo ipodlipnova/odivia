@@ -1,0 +1,3 @@
+# Run from the repository root. Tests use Python's standard unittest module.
+-e .
+build>=1.2

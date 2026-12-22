@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "odivia"
-dynamic = ["version"]
+dynamic = ["version", "dependencies"]
 description = "Transport equilibrium, discrete choice and origin-destination inference"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
-license-files = ["LICENSE", "CREDITS.md"]
+license-files = ["LICENSE", "AUTHORS.md", "CREDITS.md"]
+maintainers = [{name = "Irina V. Podlipnova"}]
 authors = [{name = "Irina V. Podlipnova"}]
-dependencies = ["numpy>=1.24", "scipy>=1.11"]
 keywords = ["traffic assignment", "Wardrop", "sensitivity analysis", "discrete choice"]
 classifiers = [
     "Intended Audience :: Science/Research",
@@ -21,6 +21,7 @@ classifiers = [
 
 [tool.setuptools.dynamic]
 version = {attr = "odivia.__version__"}
+dependencies = {file = ["requirements.txt"]}
 
 [tool.setuptools.packages.find]
 where = ["src"]

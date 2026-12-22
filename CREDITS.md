@@ -4,6 +4,8 @@ Irina V. Podlipnova develops and maintains Odivia. It grew out of [pytraffic](ht
 
 Pytraffic supplied the starting point for the network representation, Beckmann assignment and origin–destination recovery experiments. Odivia has a separate API, a sparse equilibrium sensitivity system, hierarchical choice and scheduling models, a block optimization solver and additional numerical studies. The [migration guide](docs/migration.md) describes the computational differences. This repository does not include historical commit objects from pytraffic.
 
+See [Authors and software provenance](AUTHORS.md) for individual upstream contributions and the earlier solver history.
+
 ## Research
 
 - Irina V. Podlipnova. *Hierarchical Population Loading Games and Discrete Choice Models*. MIPT, 2026. [Dissertation materials](https://mipt.ru/institute/departments/dissertatio/soiskateli/fm/podlipnova-irina-vyacheslavovna).

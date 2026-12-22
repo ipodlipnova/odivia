@@ -4,7 +4,27 @@
 
 Odivia models how travellers choose destinations, modes, routes and departure times. It also asks what a set of traffic counts can tell us about the trips behind them.
 
-Irina V. Podlipnova maintains this research library. It builds on [pytraffic by Ilya Zabara and contributors](https://github.com/zabara-id/pytraffic). The original [MIT notice](LICENSE) is preserved. See [credits and research sources](CREDITS.md) and [changes from pytraffic](docs/migration.md).
+## Authors and origins
+
+**Irina V. Podlipnova** develops and maintains Odivia as an independent research library. The starting point was [pytraffic](https://github.com/zabara-id/pytraffic), created by **Ilya Zabara**. The project draws on its network representation, Beckmann assignment and OD recovery experiments. The upstream history also credits **[Abrackadabrr](https://github.com/Abrackadabrr)** for work on the [Beckmann solver](https://github.com/zabara-id/pytraffic/commit/beb2a004f30ae8721fdbe2cda443dd1793e69da7) and [gradient calculations](https://github.com/zabara-id/pytraffic/commit/1cff0d1443f1a6a7f4fa43e65f2e6bf6c7348c18).
+
+Odivia uses its own Python API and adds a sparse equilibrium sensitivity system, joint choice and assignment models, scheduling and numerical experiments. The [reference revision](https://github.com/zabara-id/pytraffic/tree/ed656322d4117feeec6def32d7e0d17cafa8d048) and its [original MIT notice](LICENSE) identify the software used as the starting point.
+
+[Contributor roles](AUTHORS.md) · [Research and data credits](CREDITS.md) · [Migration from pytraffic](docs/migration.md) · [How to cite Odivia](CITATION.cff)
+
+## Install and check the package
+
+Use Python 3.10 or later. Run the following commands in the directory containing `pyproject.toml`. Installing the package also installs NumPy and SciPy from [requirements.txt](requirements.txt).
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install .
+python -m pip check
+python examples/junction.py
+```
+
+In Windows PowerShell, use `py -m venv .venv` and `.\.venv\Scripts\Activate.ps1`. For editable installation, tests and building a distribution, see [Contributing](CONTRIBUTING.md). The examples run offline once installed, except for the optional Sioux Falls download.
 
 ## One junction, two forecasts
 
@@ -16,21 +36,6 @@ Two origins each send 50 trips through one junction. Two destinations each recei
 | Second | 50 | 0 | 0 | 50 | 50 |
 
 The [junction example](examples/junction.py) computes the two extremes from link counts and trip totals. A second set of counts after the closure identifies A → C demand as 40 trips under the assumption that demand stayed fixed. The [walkthrough](docs/forecast.md) explains the assumptions behind both calculations.
-
-## Install from a source checkout
-
-Use Python 3.10 or later. The runtime dependencies are NumPy and SciPy. Run these commands from the project root.
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install .
-python examples/junction.py
-python -m unittest discover -s tests -v
-python -m unittest discover -s examples/sensors -v
-```
-
-For an installation from a wheel, pass the path to the `.whl` file to `python -m pip install`. The examples, tests and documentation are included in the source distribution. They run offline after installation, except for the optional data download.
 
 ## What happens to one extra trip?
 
@@ -62,6 +67,17 @@ The solver uses one sparse factorization for forward and adjoint calculations. I
 
 The experimental API adds [demand bounds](examples/junction.py), a [local forecast](examples/sensors/forecast.py), [sensor selection](examples/sensors/experiment.py) and a [noise study](examples/sensors/noise.py). Its interfaces can change as the research progresses.
 
+## Tests and numerical validation
+
+Run both offline test suites from the repository root.
+
+```bash
+python -m unittest discover -s tests -v
+python -m unittest discover -s examples/sensors -v
+```
+
+The GitHub Actions workflow in `.github/workflows/tests.yml` builds a source distribution and wheel and runs both suites on Python 3.10 through 3.14.
+
 ## Relation to the dissertation
 
 The [method guide](docs/methods.md) covers the transport models. The [entropy solver](docs/entropy.md) implements the precomputed schedule of Algorithm 1. Its iteration counts cannot be compared directly to the adaptive timings in Chapter 3.
@@ -76,4 +92,8 @@ python examples/sioux_falls.py data/SiouxFalls --recover --steps 4
 
 Review the [data provider's terms](https://github.com/bstabler/TransportationNetworks#license) before downloading the Sioux Falls network and trips. The script verifies both files by SHA-256.
 
-[Release notes](CHANGELOG.md) · [Citation](CITATION.cff) · [Contributing](CONTRIBUTING.md) · [Roadmap](ROADMAP.md)
+## Citation and license
+
+When using Odivia, cite the software version from [CITATION.cff](CITATION.cff), the [research behind the methods](CREDITS.md) and the datasets used. Please credit Ilya Zabara and the pytraffic contributors for the upstream implementation. Odivia is distributed under the [MIT license](LICENSE).
+
+[Release notes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Roadmap](ROADMAP.md)
