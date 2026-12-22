@@ -6,8 +6,20 @@ import numpy as np
 from numpy.testing import assert_allclose
 
 from odivia import (
-    BPR, Layer, Margins, Network, UserType, distribute, logsum, read_network, read_od,
-    read_trips, recover, schedule, solve, solve_joint,
+    BPR,
+    Layer,
+    Margins,
+    Network,
+    UserType,
+    distribute,
+    logsum,
+    read_network,
+    read_od,
+    read_trips,
+    recover,
+    schedule,
+    solve,
+    solve_joint,
 )
 
 
@@ -20,9 +32,10 @@ class ChoiceTests(unittest.TestCase):
         self.assertLess(mean[1], mean[0])
         self.assertGreater(value[1], value[0])
         h = 1e-5
-        plus, _ = logsum(costs+[0, h], 0.1)
-        minus, _ = logsum(costs-[0, h], 0.1)
-        assert_allclose((plus-minus)/(2*h), p[:, 1], atol=1e-8)
+        perturbation = np.array([0, h])
+        plus, _ = logsum(costs + perturbation, 0.1)
+        minus, _ = logsum(costs - perturbation, 0.1)
+        assert_allclose((plus - minus) / (2 * h), p[:, 1], atol=1e-8)
 
     def test_logsum_unavailable_and_extreme(self):
         value, p = logsum([[np.inf, np.inf], [1e4, np.inf]])
@@ -31,9 +44,9 @@ class ChoiceTests(unittest.TestCase):
 
     def test_one_cost_moves_four_cells(self):
         for scales in [(1, 1), (1, 2)]:
-            x = 1/(1+np.exp(2/sum(scales)))
+            x = 1 / (1 + np.exp(2 / sum(scales)))
             d = distribute([[2, 0], [0, 0]], [1, 1], [1, 1], scales)
-            assert_allclose(d, [[x, 1-x], [1-x, x]], atol=1e-9)
+            assert_allclose(d, [[x, 1 - x], [1 - x, x]], atol=1e-9)
             shifted = distribute([[14, 10], [2, 0]], [1, 1], [1, 1], scales)
             assert_allclose(d, shifted, atol=1e-9)
 
@@ -53,9 +66,9 @@ class ChoiceTests(unittest.TestCase):
         a = Layer([1, 0], (UserType((0, 1)), UserType((1,))))
         eq = solve_joint(g, [a], [0, 1], np.eye(2, dtype=bool))
         self.assertTrue(eq.converged)
-        p = 1/(1+np.exp(-1))
-        assert_allclose(eq.flow, [p, 1-p])
-        assert_allclose(eq.trips[0][:, 0, 1], [p, 1-p])
+        p = 1 / (1 + np.exp(-1))
+        assert_allclose(eq.flow, [p, 1 - p])
+        assert_allclose(eq.trips[0][:, 0, 1], [p, 1 - p])
 
     def test_layers_and_shared_congestion(self):
         g = Network(4, [0, 0, 1, 1], [2, 3, 2, 3], BPR(1, [2, 1, 1, 2]))
@@ -63,9 +76,10 @@ class ChoiceTests(unittest.TestCase):
         b = Layer([0.3, 0.7, 0, 0], (UserType((1,)),), gamma=2)
         r = solve_joint(g, [a, b], [0, 0, 1, 2], np.ones((2, 4), dtype=bool))
         self.assertTrue(r.converged)
-        self.assertTrue((np.diff(r.potentials) <= 1e-10).all())
+        roundoff = 1e-10
+        self.assertTrue((np.diff(r.potentials) <= roundoff).all())
         assert_allclose(r.demand.sum(0), [0, 0, 1, 2], atol=1e-9)
-        for t, layer in zip(r.trips, [a, b]):
+        for t, layer in zip(r.trips, [a, b], strict=True):
             assert_allclose(t.sum(axis=(0, 2)), layer.productions, atol=1e-9)
         assert_allclose(r.flow, solve(g, r.demand).flow, atol=1e-9)
 
@@ -79,8 +93,9 @@ class ChoiceTests(unittest.TestCase):
         net = Network(3, [0, 1], [1, 2], BPR(10, 1))
         # A vehicle cannot switch modes en route to reach a destination.
         with self.assertRaises(ValueError):
-            solve_joint(net, [Layer([1, 0, 0], (UserType((0, 1)),))],
-                        [0, 0, 1], np.eye(2, dtype=bool))
+            solve_joint(
+                net, [Layer([1, 0, 0], (UserType((0, 1)),))], [0, 0, 1], np.eye(2, dtype=bool)
+            )
 
 
 class RecoveryTests(unittest.TestCase):
@@ -93,8 +108,9 @@ class RecoveryTests(unittest.TestCase):
     def test_full_and_adjoint_ignore_unobserved(self):
         y = [60, np.nan, np.nan, 60]
         a = recover(self.net, self.initial, y, self.mask, steps=20, rate=1)
-        b = recover(self.net, self.initial, [60, 1e6, 0, 60], self.mask,
-                    steps=20, rate=1, gradient="full")
+        b = recover(
+            self.net, self.initial, [60, 1e6, 0, 60], self.mask, steps=20, rate=1, gradient="full"
+        )
         assert_allclose(a.objective, b.objective)
         assert_allclose(a.best.demand, b.best.demand)
         self.assertEqual(a.best_step, a.objective.argmin())
@@ -109,7 +125,7 @@ class RecoveryTests(unittest.TestCase):
         y = np.array([50, 0, 0, 50])
         a = recover(self.net, self.initial, y, self.mask, steps=0)
         self.assertEqual(a.best_step, 0)
-        self.assertAlmostEqual(a.objective[0], 2*(np.log(50)-1))
+        self.assertAlmostEqual(a.objective[0], 2 * (np.log(50) - 1))
         with self.assertRaises(ValueError):
             recover(self.net, self.initial, y, ~np.ones(4, bool))
         with self.assertRaises(ValueError):
@@ -133,7 +149,7 @@ class ScheduleTests(unittest.TestCase):
         assert_allclose(s.departures[:, 0], [0.5, 1, 0])
         assert_allclose(s.prices.ravel(), [0, 0.5])
         raised = schedule(g, d, slots=2, target=2, capacities=[[1], [1.01]])
-        self.assertAlmostEqual((s.objective - raised.objective)/0.01, s.prices[1, 0])
+        self.assertAlmostEqual((s.objective - raised.objective) / 0.01, s.prices[1, 0])
 
     def test_shared_capacity_across_origins(self):
         g = Network(4, [0, 1, 2], [2, 2, 3], BPR(1, 1))

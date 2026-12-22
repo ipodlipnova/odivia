@@ -1,4 +1,4 @@
-"""The defense example as one joint network problem."""
+"""Joint destination and mode choice with two parallel roads."""
 
 import numpy as np
 
@@ -7,10 +7,13 @@ from odivia import BPR, Layer, Network, UserType, solve_joint
 # Origins 0 and 1, destinations 2 and 3. Five car links and four transit
 # links. Two interchangeable roads share the congested car connection.
 network = Network(
-    4, [0, 0, 0, 1, 1, 0, 0, 1, 1], [2, 2, 3, 2, 3, 2, 3, 2, 3],
-    BPR([0.225, 0.225] + [1]*7, [9, 9] + [12]*7, [0.15, 0.15] + [0]*7),
+    4,
+    [0, 0, 0, 1, 1, 0, 0, 1, 1],
+    [2, 2, 3, 2, 3, 2, 3, 2, 3],
+    BPR([0.225, 0.225] + [1] * 7, [9, 9] + [12] * 7, [0.15, 0.15] + [0] * 7),
 )
-car = np.arange(network.m) < 5
+road_count = 5
+car = np.arange(network.m) < road_count
 modes = np.stack([car, ~car])
 workers = Layer([1, 1, 0, 0], (UserType((0,)), UserType((1,))))
 eq = solve_joint(network, [workers], [0, 0, 1, 1], modes, tol=1e-11)

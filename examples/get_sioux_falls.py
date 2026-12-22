@@ -4,7 +4,6 @@ import hashlib
 from pathlib import Path
 from urllib.request import urlopen
 
-
 SOURCE = "https://raw.githubusercontent.com/bstabler/TransportationNetworks/master/SiouxFalls/"
 DIGESTS = {
     "SiouxFalls_net.tntp": "ace99b24cec69c273ff0cf3d6d074110177f0cc0ae24b0c7a9f4f4cb5e27635c",
@@ -25,7 +24,9 @@ def main():
             with urlopen(SOURCE + name, timeout=30) as response:
                 data = response.read(1_000_000)
         if hashlib.sha256(data).hexdigest() != expected:
-            raise ValueError(f"{name} differs from the tested data. Check the source and local copy.")
+            raise ValueError(
+                f"{name} differs from the tested data. Check the source and local copy."
+            )
         if not dest.exists():
             with dest.open("xb") as stream:
                 stream.write(data)

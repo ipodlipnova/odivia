@@ -1,27 +1,33 @@
 """Directed networks. Link IDs follow input order, including parallel links."""
 
 from dataclasses import dataclass
+from typing import Protocol
 
 import numpy as np
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import dijkstra
 
-
-def vector(values, size, name, *, nonnegative=True):
-    a = np.asarray(values, dtype=float)
-    if a.shape != (size,) or not np.isfinite(a).all() or (nonnegative and (a < 0).any()):
-        raise ValueError(f"{name} must be a finite vector of length {size}"
-                         + (" with nonnegative entries" if nonnegative else ""))
-    return a
+from ._validation import demand_matrix as demand_matrix
+from ._validation import is_index, vector
 
 
-def demand_matrix(values, n, *, signed=False):
-    a = np.asarray(values, dtype=float)
-    if a.shape != (n, n) or not np.isfinite(a).all() or a.diagonal().any():
-        raise ValueError(f"expected a finite {n} by {n} OD matrix with zero diagonal")
-    if not signed and (a < 0).any():
-        raise ValueError("negative demand")
-    return a
+class LinkCost(Protocol):
+    """Separable link costs in network edge order.
+
+    broadcast creates edge-sized arrays. subset selects edges in input order.
+    Scheduling also uses capacity as an entry rate. Joint models may opt into
+    splitting interchangeable parallel links using parallel_key. The experimental
+    JointResponse also requires capacity_derivative(flow).
+    """
+
+    free_time: np.ndarray
+    capacity: np.ndarray
+
+    def broadcast(self, m: int) -> "LinkCost": ...
+    def subset(self, keep: np.ndarray) -> "LinkCost": ...
+    def __call__(self, flow: np.ndarray) -> np.ndarray: ...
+    def gradient(self, flow: np.ndarray) -> np.ndarray: ...
+    def integral(self, flow: np.ndarray) -> np.ndarray: ...
 
 
 @dataclass(frozen=True, eq=False)
@@ -47,20 +53,44 @@ class BPR:
             raise ValueError("BPR needs alpha >= 0 and beta >= 1")
 
     def broadcast(self, m):
-        return BPR(*(np.broadcast_to(x, (m,)) for x in
-                     (self.capacity, self.free_time, self.alpha, self.beta)))
+        return BPR(
+            *(
+                np.broadcast_to(x, (m,))
+                for x in (self.capacity, self.free_time, self.alpha, self.beta)
+            )
+        )
+
+    def subset(self, keep):
+        """Restrict the edge parameters to a subnetwork."""
+        return BPR(self.capacity[keep], self.free_time[keep], self.alpha[keep], self.beta[keep])
+
+    def parallel_key(self, edge):
+        """Equal keys imply equal travel time at equal flow/capacity ratios."""
+        return self.free_time[edge], self.alpha[edge], self.beta[edge]
+
+    def capacity_derivative(self, flow):
+        """Partial derivative of travel time at fixed link flow."""
+        return -self.gradient(flow) * flow / self.capacity
 
     def __call__(self, flow):
         return self.free_time * (1 + self.alpha * (flow / self.capacity) ** self.beta)
 
     def gradient(self, flow):
-        return (self.free_time * self.alpha * self.beta / self.capacity
-                * (flow / self.capacity) ** (self.beta - 1))
+        return (
+            self.free_time
+            * self.alpha
+            * self.beta
+            / self.capacity
+            * (flow / self.capacity) ** (self.beta - 1)
+        )
 
     def integral(self, flow):
         """One Beckmann primitive per edge, with value zero at zero flow."""
-        return (self.free_time * flow
-                * (1 + self.alpha * (flow / self.capacity) ** self.beta / (self.beta + 1)))
+        return (
+            self.free_time
+            * flow
+            * (1 + self.alpha * (flow / self.capacity) ** self.beta / (self.beta + 1))
+        )
 
 
 @dataclass(frozen=True, eq=False)
@@ -70,23 +100,28 @@ class Network:
     n: int
     tail: np.ndarray
     head: np.ndarray
-    cost: BPR
+    cost: LinkCost
 
     def __post_init__(self):
-        if not isinstance(self.n, (int, np.integer)) or self.n < 1:
+        if isinstance(self.n, bool) or not isinstance(self.n, (int, np.integer)) or self.n < 1:
             raise ValueError("n must be a positive integer")
         for key in ("tail", "head"):
-            a = np.asarray(getattr(self, key))
-            if a.ndim != 1 or (a.size and a.dtype.kind not in "iu"):
+            endpoints = np.asarray(getattr(self, key))
+            if endpoints.ndim != 1 or (endpoints.size and endpoints.dtype.kind not in "iu"):
                 raise ValueError("node IDs must be integer vectors")
-            if (a < 0).any() or (a >= self.n).any():
+            if (endpoints < 0).any() or (endpoints >= self.n).any():
                 raise ValueError("node ID out of range")
-            a = a.astype(np.int64)
-            a.setflags(write=False)
-            object.__setattr__(self, key, a)
+            endpoints = endpoints.astype(np.int64)
+            endpoints.setflags(write=False)
+            object.__setattr__(self, key, endpoints)
         if self.head.size != self.m or (self.tail == self.head).any():
             raise ValueError("need matching endpoints and no self-loops")
-        object.__setattr__(self, "cost", self.cost.broadcast(self.m))
+        cost = self.cost.broadcast(self.m)
+        free_time = vector(cost.free_time, self.m, "free_time")
+        capacity = vector(cost.capacity, self.m, "capacity")
+        if (free_time <= 0).any() or (capacity <= 0).any():
+            raise ValueError("capacity and free_time must be positive")
+        object.__setattr__(self, "cost", cost)
 
     @property
     def m(self):
@@ -94,48 +129,50 @@ class Network:
 
     def without(self, edge):
         """Return a new network, preserving the relative order of remaining links."""
-        if not isinstance(edge, (int, np.integer)) or not 0 <= edge < self.m:
+        if not is_index(edge, self.m):
             raise IndexError("invalid edge")
         keep = np.arange(self.m) != edge
-        c = self.cost
-        return Network(self.n, self.tail[keep], self.head[keep],
-                       BPR(c.capacity[keep], c.free_time[keep], c.alpha[keep], c.beta[keep]))
+        return Network(self.n, self.tail[keep], self.head[keep], self.cost.subset(keep))
 
     def shortest(self, times, allowed=None):
         """Return distances and predecessor edge IDs. Unreachable nodes have no parent."""
-        t = vector(times, self.m, "link times")
-        ids = np.arange(self.m)
+        costs = vector(times, self.m, "link times")
+        edge_ids = np.arange(self.m)
         if allowed is not None:
             mask = np.asarray(allowed)
             if mask.dtype.kind != "b" or mask.shape != (self.m,):
                 raise ValueError("allowed must be a boolean link mask")
-            ids = ids[mask]
+            edge_ids = edge_ids[mask]
         # Sparse COO assembly would sum duplicate arcs. Retain the cheapest arc
         # only for this oracle, keeping every parallel link in the sensitivity.
-        key = self.tail * self.n + self.head
-        ids = ids[np.lexsort((t[ids], key[ids]))]
-        if ids.size:
-            ids = ids[np.r_[True, np.diff(key[ids]) != 0]]
-        graph = csr_matrix((t[ids], (self.tail[ids], self.head[ids])), shape=(self.n, self.n))
+        endpoint_keys = self.tail * self.n + self.head
+        edge_ids = edge_ids[np.lexsort((costs[edge_ids], endpoint_keys[edge_ids]))]
+        if edge_ids.size:
+            edge_ids = edge_ids[np.r_[True, np.diff(endpoint_keys[edge_ids]) != 0]]
+        graph = csr_matrix(
+            (costs[edge_ids], (self.tail[edge_ids], self.head[edge_ids])), shape=(self.n, self.n)
+        )
         distance, parent = dijkstra(graph, directed=True, return_predecessors=True)
         origin, node = np.nonzero(parent >= 0)
-        edge = np.full((self.n, self.n), -1, dtype=int)
-        edge[origin, node] = ids[np.searchsorted(key[ids], parent[origin, node] * self.n + node)]
-        return distance, edge
+        predecessors = np.full((self.n, self.n), -1, dtype=int)
+        predecessors[origin, node] = edge_ids[
+            np.searchsorted(endpoint_keys[edge_ids], parent[origin, node] * self.n + node)
+        ]
+        return distance, predecessors
 
     def load(self, demand, parents):
         """Load a chosen shortest-path forest without building a routing Jacobian."""
-        origins, dest = np.nonzero(demand)
-        trips = demand[origins, dest]
+        origins, destinations = np.nonzero(demand)
+        trips = demand[origins, destinations]
         flow = np.zeros(self.m)
         for _ in range(self.n):
             if not trips.size:
                 return flow
-            edges = parents[origins, dest]
+            edges = parents[origins, destinations]
             if (edges < 0).any():
                 raise ValueError("positive demand for an unreachable destination")
             flow += np.bincount(edges, weights=trips, minlength=self.m)
-            dest = self.tail[edges]
-            keep = dest != origins
-            origins, dest, trips = origins[keep], dest[keep], trips[keep]
+            destinations = self.tail[edges]
+            keep = destinations != origins
+            origins, destinations, trips = origins[keep], destinations[keep], trips[keep]
         raise ValueError("cycle in predecessor graph")

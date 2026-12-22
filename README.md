@@ -96,4 +96,4 @@ Review the [data provider's terms](https://github.com/bstabler/TransportationNet
 
 When using Odivia, cite the software version from [CITATION.cff](CITATION.cff), the [research behind the methods](CREDITS.md) and the datasets used. Please credit Ilya Zabara and the pytraffic contributors for the upstream implementation. Odivia is distributed under the [MIT license](LICENSE).
 
-[Release notes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Roadmap](ROADMAP.md)
+[Architecture and extensions](docs/architecture.md) · [Release notes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Roadmap](ROADMAP.md)

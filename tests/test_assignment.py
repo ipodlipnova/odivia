@@ -22,7 +22,7 @@ class AssignmentTests(unittest.TestCase):
         f = np.array([4.3, 0.6])
         h = 1e-5
         for func, derivative in [(cost.integral, cost), (cost, cost.gradient)]:
-            assert_allclose((func(f+h) - func(f-h)) / (2*h), derivative(f), rtol=1e-8)
+            assert_allclose((func(f + h) - func(f - h)) / (2 * h), derivative(f), rtol=1e-8)
 
     def test_validation(self):
         for args in [(0, 1), (2, 0), (1, 1, -0.1), (1, 1, 1, 0.5)]:
@@ -39,10 +39,10 @@ class AssignmentTests(unittest.TestCase):
         net = parallel()
         base = solve(net, one_od(4), max_iter=0)
         assert_allclose(base.flow, [4, 0])
-        self.assertAlmostEqual(base.gap, 3/5)
+        self.assertAlmostEqual(base.gap, 3 / 5)
         step = solve(net, one_od(4), max_iter=1)
-        assert_allclose(step.flow, [4/3, 8/3])
-        self.assertAlmostEqual(step.gap, 1 - 4*min(step.times)/(step.flow @ step.times))
+        assert_allclose(step.flow, [4 / 3, 8 / 3])
+        self.assertAlmostEqual(step.gap, 1 - 4 * min(step.times) / (step.flow @ step.times))
         self.assertFalse(step.converged)
         with self.assertRaises(ValueError):
             Sensitivity(step)
@@ -73,13 +73,14 @@ class SensitivityTests(unittest.TestCase):
         eq = solve(net, d, method="paths")
         s = Sensitivity(eq, eta=0)
         v = one_od(1)
-        h = 1e-4*d[0, 1]
-        fd = (solve(net, d+h*v, method="paths").flow
-              - solve(net, d-h*v, method="paths").flow)/(2*h)
+        h = 1e-4 * d[0, 1]
+        fd = (
+            solve(net, d + h * v, method="paths").flow - solve(net, d - h * v, method="paths").flow
+        ) / (2 * h)
         self.assertGreater(s.positivity_margin(), 0)
-        assert_allclose(s.forward(v), [2/3, 1/3], atol=1e-12)
+        assert_allclose(s.forward(v), [2 / 3, 1 / 3], atol=1e-12)
         assert_allclose(s.forward(v), fd, atol=1e-10)
-        self.assertGreater(np.linalg.norm(s.forward(v) - eq.flow/4), 0.1)
+        self.assertGreater(np.linalg.norm(s.forward(v) - eq.flow / 4), 0.1)
         assert_allclose(s.jacobian()[:, [0, 2, 3]], 0)
         assert_allclose(Sensitivity(eq, eta=1).forward(v), [0.6, 0.4])
 
@@ -88,10 +89,10 @@ class SensitivityTests(unittest.TestCase):
         base = solve(net, one_od(1))
         self.assertAlmostEqual(Sensitivity(base).positivity_margin(), 0)
         h = 1e-4
-        plus = solve(net, one_od(1+h), method="paths", tol=1e-12)
-        minus = solve(net, one_od(1-h), method="paths", tol=1e-12)
-        assert_allclose((plus.flow-base.flow)/h, [2/3, 1/3])
-        assert_allclose((base.flow-minus.flow)/h, [1, 0])
+        plus = solve(net, one_od(1 + h), method="paths", tol=1e-12)
+        minus = solve(net, one_od(1 - h), method="paths", tol=1e-12)
+        assert_allclose((plus.flow - base.flow) / h, [2 / 3, 1 / 3])
+        assert_allclose((base.flow - minus.flow) / h, [1, 0])
 
     def test_shared_cycle_regularization_and_signs(self):
         # Two origins meet at node 2, then use two equal parallel links.
@@ -109,7 +110,7 @@ class SensitivityTests(unittest.TestCase):
             assert_allclose(s.forward(v), [1, -0.2, 0.4, 0.4], atol=1e-9)
             assert_allclose(jac @ v.ravel(), s.forward(v), atol=1e-9)
             assert_allclose(jac.T @ r, s.adjoint(r).ravel(), atol=1e-9)
-            self.assertAlmostEqual(r @ s.forward(v), (s.adjoint(r)*v).sum())
+            self.assertAlmostEqual(r @ s.forward(v), (s.adjoint(r) * v).sum())
             self.assertEqual(factor.call_count, 1)
 
     def test_zero_demand_leaf(self):

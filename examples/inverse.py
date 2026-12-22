@@ -7,9 +7,9 @@ from odivia import BPR, Layer, Network, UserType, recover, solve_joint
 network = Network(4, [0, 0, 1, 1], [2, 3, 2, 3], BPR(70, [1, 2, 2, 1]))
 # All users can use the same resources, so the aggregate OD has the same
 # assignment in both solvers. Only their dispersion parameters differ.
-a = Layer([60, 60, 0, 0], (UserType((0,)),), gamma=2)
-b = Layer([40, 40, 0, 0], (UserType((0,)),), gamma=3)
-truth = solve_joint(network, [a, b], [0, 0, 100, 100], np.ones((1, 4), bool))
+first_layer = Layer([60, 60, 0, 0], (UserType((0,)),), gamma=2)
+second_layer = Layer([40, 40, 0, 0], (UserType((0,)),), gamma=3)
+truth = solve_joint(network, [first_layer, second_layer], [0, 0, 100, 100], np.ones((1, 4), bool))
 if not truth.converged:
     raise ArithmeticError("unresolved forward model")
 initial = np.zeros((4, 4))

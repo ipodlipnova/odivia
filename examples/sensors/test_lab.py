@@ -4,34 +4,44 @@ import unittest
 from dataclasses import replace
 
 import numpy as np
+from experiment import (
+    FIRST,
+    TRUE,
+    UNIT,
+    design,
+    finite_differences,
+    fit,
+    local_matrix,
+    matched_readings,
+    relative_error,
+    run,
+)
+from noise import study
 from numpy.testing import assert_allclose
+from scenario import city
 
 from odivia import BPR, Layer, Network, UserType
-from experiment import (FIRST, TRUE, UNIT, design, finite_differences, fit, local_matrix,
-                        matched_readings, relative_error, run)
-from noise import study
 from odivia.experimental import JointResponse, JointScenario
-from scenario import city
 
 
 class TestResponse(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.s = run([0., 0.])
+        cls.s = run([0.0, 0.0])
 
     def test_derivatives_of_wait_and_capacity(self):
         for h in (0.02, 0.01):
             self.assertLess(float(finite_differences(h).max()), 2e-4)
 
     def test_entropy_scales(self):
-        g = np.array([2., 1.5])
+        g = np.array([2.0, 1.5])
         h = 0.001
         for direction in np.eye(2):
             a, b = [city(gamma=g + step * direction).solve() for step in (h, -h)]
             self.assertTrue(a.converged and b.converged)
             response = self.s.forward(gamma=direction)
             for name in ("flow", "demand", "mode_trips"):
-                fd = (getattr(a, name) - getattr(b, name)) / (2*h)
+                fd = (getattr(a, name) - getattr(b, name)) / (2 * h)
                 self.assertLess(relative_error(getattr(response, name), fd), 3e-4)
 
     def test_access_cost(self):
@@ -48,7 +58,7 @@ class TestResponse(unittest.TestCase):
             workers = replace(workers, types=(replace(car, access=cost), transit))
             return replace(case, layers=(workers, students)).solve().flow
 
-        fd = (perturb(h) - perturb(-h)) / (2*h)
+        fd = (perturb(h) - perturb(-h)) / (2 * h)
         self.assertLess(relative_error(self.s.forward(access=v).flow, fd), 2e-4)
 
     def test_balances_and_mode_substitution(self):
@@ -62,15 +72,19 @@ class TestResponse(unittest.TestCase):
         self.assertLess(change.demand[0, 3], 0)
 
     def test_margin_prices_cancel(self):
-        cost = [1.2*r + 0.1*i - j for r, _, i, j in self.s.cells]
+        cost = [1.2 * r + 0.1 * i - j for r, _, i, j in self.s.cells]
         change = self.s.forward(access=cost)
         assert_allclose(change.flow, 0, atol=1e-11)
 
     def test_adjoint(self):
         rng = np.random.default_rng(42)
         r = rng.normal(size=8)
-        directions = dict(time=rng.normal(size=8), capacity=rng.normal(size=8),
-                          access=rng.normal(size=len(self.s.cells)), gamma=rng.normal(size=2))
+        directions = {
+            "time": rng.normal(size=8),
+            "capacity": rng.normal(size=8),
+            "access": rng.normal(size=len(self.s.cells)),
+            "gamma": rng.normal(size=2),
+        }
         gradients = self.s.adjoint(r)
         lhs = r @ self.s.forward(**directions).flow
         rhs = sum(gradients[k] @ v for k, v in directions.items())
@@ -82,8 +96,10 @@ class TestResponse(unittest.TestCase):
 
     def test_ties_refused(self):
         net = Network(2, [0, 0], [1, 1], BPR(1, [1, 1], 0))
-        for modes, message in [(np.ones((1, 2), bool), "route tie"),
-                               (np.eye(2, dtype=bool), "mode tie")]:
+        for modes, message in [
+            (np.ones((1, 2), bool), "route tie"),
+            (np.eye(2, dtype=bool), "mode tie"),
+        ]:
             layer = Layer([1, 0], (UserType(tuple(range(len(modes)))),))
             case = JointScenario(net, (layer,), np.array([0, 1]), modes)
             with self.assertRaisesRegex(ValueError, message):
@@ -93,7 +109,7 @@ class TestResponse(unittest.TestCase):
 class TestExperiment(unittest.TestCase):
     def test_matched_alternatives_and_design(self):
         capacity, wait, expanded = matched_readings()
-        self.assertAlmostEqual(capacity*10, 2.824966, places=4)
+        self.assertAlmostEqual(capacity * 10, 2.824966, places=4)
         delta = abs(wait - expanded)
         self.assertLess(delta[FIRST], 1e-6)
         self.assertGreater(delta[0], delta[1])

@@ -6,20 +6,115 @@ import numpy as np
 from scipy import sparse as sp
 from scipy.optimize import linprog
 
-from .network import demand_matrix, vector
+from ._validation import demand_matrix, vector
 
 
 @dataclass(frozen=True)
 class Schedule:
     objective: float
     departures: np.ndarray  # [slot, origin]
-    arrivals: np.ndarray    # [slot, destination]
+    arrivals: np.ndarray  # [slot, destination]
     link_entries: np.ndarray  # [entry slot, edge]
-    prices: np.ndarray        # same indexing, nonnegative shadow prices
+    prices: np.ndarray  # same indexing, nonnegative shadow prices
 
 
-def schedule(network, demand, *, slots, target, step=1.0, early=0.5, late=2.0,
-             capacities=None):
+@dataclass(frozen=True)
+class _TimeGrid:
+    """Travel arcs come first so their flows and prices map directly to link entries."""
+
+    incidence: sp.coo_matrix
+    costs: np.ndarray
+    entry_slots: np.ndarray
+    links: np.ndarray
+    departures: list[tuple[int, int, int]]
+    arrivals: list[tuple[int, int, int]]
+    source_start: int
+    sink_start: int
+
+
+def _time_grid(network, demand, slots, step, target, early, late):
+    n = network.n
+    duration = np.ceil(network.cost.free_time / step).astype(int)
+    entry_slots, links = np.nonzero(np.arange(slots)[:, None] + duration <= slots)
+    start = list(entry_slots * n + network.tail[links])
+    end = list((entry_slots + duration[links]) * n + network.head[links])
+    costs = list(step * duration[links])
+
+    def add_arc(tail, head, price):
+        start.append(tail)
+        end.append(head)
+        costs.append(price)
+        return len(start) - 1
+
+    source_start = (slots + 1) * n
+    sink_start = source_start + n
+    node_count = sink_start + n
+    departures, arrivals = [], []
+    for slot in range(slots + 1):
+        for zone in range(n):
+            node = slot * n + zone
+            if slot < slots:
+                add_arc(node, node + n, step)
+            if demand[zone].any():
+                departures.append((slot, zone, add_arc(source_start + zone, node, 0.0)))
+            if demand[:, zone].any():
+                delay = slot * step - target[zone]
+                penalty = late * max(0, delay) + early * max(0, -delay)
+                arrivals.append((slot, zone, add_arc(node, sink_start + zone, penalty)))
+
+    arc_count = len(costs)
+    incidence = sp.coo_matrix(
+        (
+            np.r_[np.ones(arc_count), -np.ones(arc_count)],
+            (np.r_[start, end], np.tile(np.arange(arc_count), 2)),
+        ),
+        shape=(node_count, arc_count),
+    )
+    return _TimeGrid(
+        incidence,
+        np.asarray(costs),
+        entry_slots,
+        links,
+        departures,
+        arrivals,
+        source_start,
+        sink_start,
+    )
+
+
+def _allocate(grid, demand, origins, capacities):
+    """Enforce conservation by origin and share entry capacities across origins."""
+    origin_count = len(origins)
+    node_count, arc_count = grid.incidence.shape
+    balance = np.zeros((origin_count, node_count))
+    balance[np.arange(origin_count), grid.source_start + origins] = demand[origins].sum(1)
+    balance[:, grid.sink_start :] = -demand[origins]
+    travel = sp.eye(len(grid.links), arc_count, format="csr")
+    result = linprog(
+        np.tile(grid.costs, origin_count),
+        A_eq=sp.kron(sp.eye(origin_count), grid.incidence, format="csr"),
+        b_eq=balance.ravel(),
+        A_ub=sp.hstack([travel] * origin_count),
+        b_ub=capacities[grid.entry_slots, grid.links],
+        method="highs",
+    )
+    if not result.success:
+        raise ValueError("time-expanded allocation failed: " + result.message)
+    flows = result.x.reshape(origin_count, arc_count).sum(0)
+    return float(result.fun), flows, -result.ineqlin.marginals
+
+
+def _slot_capacities(network, capacities, slots, step):
+    shape = (slots, network.m)
+    if capacities is None:
+        capacities = np.broadcast_to(network.cost.capacity * step, shape)
+    volumes = np.asarray(capacities, float)
+    if volumes.shape != shape or (volumes < 0).any() or not np.isfinite(volumes).all():
+        raise ValueError("capacities must be a nonnegative slot-by-edge matrix")
+    return volumes
+
+
+def schedule(network, demand, *, slots, target, step=1.0, early=0.5, late=2.0, capacities=None):
     """Solve the link LP of Section 1.3.6 with free departure times.
 
     Grid points are 0, step, ..., slots*step. Each travel arc consumes
@@ -27,71 +122,27 @@ def schedule(network, demand, *, slots, target, step=1.0, early=0.5, late=2.0,
     Explicit capacities[slot, edge] are volumes per slot. Waiting at a node
     costs step. No physical queue dynamics or spillback are modeled.
     """
-    n, m = network.n, network.m
-    d = demand_matrix(demand, n)
+    n = network.n
+    demand = demand_matrix(demand, n)
     if not isinstance(slots, int) or slots < 1:
         raise ValueError("slots must be a positive integer")
     if not np.isfinite([step, early, late]).all() or step <= 0 or min(early, late) < 0:
         raise ValueError("invalid grid or schedule penalties")
     target = vector(np.broadcast_to(target, (n,)), n, "target times")
-    if capacities is None:
-        capacities = np.broadcast_to(network.cost.capacity * step, (slots, m))
-    cap = np.asarray(capacities, float)
-    if cap.shape != (slots, m) or (cap < 0).any() or not np.isfinite(cap).all():
-        raise ValueError("capacities must be a nonnegative slot-by-edge matrix")
-    dep, arr = np.zeros((slots + 1, n)), np.zeros((slots + 1, n))
-    entries, prices = np.zeros_like(cap), np.zeros_like(cap)
-    origins = np.flatnonzero(d.sum(1))
+    capacities = _slot_capacities(network, capacities, slots, step)
+    departures = np.zeros((slots + 1, n))
+    arrivals = np.zeros_like(departures)
+    entries, prices = np.zeros_like(capacities), np.zeros_like(capacities)
+    origins = np.flatnonzero(demand.sum(1))
     if not len(origins):
-        return Schedule(0.0, dep, arr, entries, prices)
+        return Schedule(0.0, departures, arrivals, entries, prices)
 
-    # The first block contains travel arcs. Only these have capacity rows.
-    duration = np.ceil(network.cost.free_time / step).astype(int)
-    t, e = np.nonzero(np.arange(slots)[:, None] + duration <= slots)
-    start = list(t*n + network.tail[e])
-    end = list((t + duration[e])*n + network.head[e])
-    costs = list(step * duration[e])
-
-    def arc(u, v, price):
-        start.append(u)
-        end.append(v)
-        costs.append(price)
-        return len(start) - 1
-
-    source = (slots + 1) * n
-    sink = source + n
-    nodes = sink + n
-    departures, arrivals = [], []
-    for k in range(slots + 1):
-        for i in range(n):
-            node = k*n + i
-            if k < slots:
-                arc(node, node+n, step)
-            if d[i].any():
-                departures.append((k, i, arc(source+i, node, 0.0)))
-            if d[:, i].any():
-                delay = k*step - target[i]
-                penalty = late*max(0, delay) + early*max(0, -delay)
-                arrivals.append((k, i, arc(node, sink+i, penalty)))
-
-    # Outflow minus inflow by origin, with shared physical capacities.
-    p, num = len(costs), len(origins)
-    incidence = sp.coo_matrix((np.r_[np.ones(p), -np.ones(p)],
-                               (np.r_[start, end], np.tile(np.arange(p), 2))),
-                              shape=(nodes, p))
-    rhs = np.zeros((num, nodes))
-    rhs[np.arange(num), source+origins] = d[origins].sum(1)
-    rhs[:, sink:] = -d[origins]
-    shared = sp.hstack([sp.eye(len(t), p, format="csr")] * num)
-    result = linprog(np.tile(costs, num), A_eq=sp.kron(sp.eye(num), incidence, format="csr"),
-                     b_eq=rhs.ravel(), A_ub=shared, b_ub=cap[t, e], method="highs")
-    if not result.success:
-        raise ValueError("time-expanded allocation failed: " + result.message)
-    flows = result.x.reshape(num, p).sum(0)
-    entries[t, e] = flows[:len(t)]
-    prices[t, e] = -result.ineqlin.marginals
-    for k, i, idx in departures:
-        dep[k, i] = flows[idx]
-    for k, j, idx in arrivals:
-        arr[k, j] = flows[idx]
-    return Schedule(float(result.fun), dep, arr, entries, prices)
+    grid = _time_grid(network, demand, slots, step, target, early, late)
+    objective, flows, shadow_prices = _allocate(grid, demand, origins, capacities)
+    entries[grid.entry_slots, grid.links] = flows[: len(grid.links)]
+    prices[grid.entry_slots, grid.links] = shadow_prices
+    for slot, origin, arc in grid.departures:
+        departures[slot, origin] = flows[arc]
+    for slot, destination, arc in grid.arrivals:
+        arrivals[slot, destination] = flows[arc]
+    return Schedule(objective, departures, arrivals, entries, prices)

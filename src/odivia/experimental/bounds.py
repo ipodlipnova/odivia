@@ -10,7 +10,11 @@ import numpy as np
 from scipy import sparse as sp
 from scipy.optimize import linprog
 
-from ..sensitivity import active_edges
+from .._active import DEFAULT_ACTIVE_ATOL, OriginFlows
+from .._validation import is_index, vector
+
+_HIGHS_MIN_TOLERANCE = 1e-10
+_INFEASIBLE = 2  # scipy.optimize.linprog result status
 
 
 @dataclass(frozen=True)
@@ -25,28 +29,14 @@ class DemandRange:
         return max(0.0, self.maximum - self.minimum)
 
 
-def _vector(x, n, name):
-    v = np.array(x, dtype=float, copy=True)
-    if v.shape != (n,) or not np.isfinite(v).all() or (v < 0).any():
-        raise ValueError(f"{name} must be a nonnegative finite vector of length {n}")
-    return v
-
-
 def _graph_blocks(net, flow, pair_ids, atol):
     """S sums origin loads. C measures outflow minus inflow by origin."""
     times = net.cost(flow)
     if not np.isfinite(times).all() or (times <= atol).any():
         raise ValueError("need finite travel times greater than the active tolerance")
-    origin, link = np.nonzero(active_edges(net, times, atol=atol))
-    index = np.arange(len(link))
-    S = sp.csr_matrix((np.ones(link.size), (link, index)), shape=(net.m, link.size))
-    tail = origin * net.n + net.tail[link]
-    head = origin * net.n + net.head[link]
-    C = sp.csr_matrix((np.r_[np.ones(link.size), -np.ones(link.size)],
-                       (np.r_[tail, head], np.tile(index, 2))),
-                      shape=(net.n**2, link.size))
-    # Keep even unreachable OD pairs. Their row then forces d_ij = 0.
-    return S, C[pair_ids]
+    operators = OriginFlows.from_times(net, times, atol)
+    # Keep unreachable pairs. A zero conservation row then imposes D[i,j] = 0.
+    return operators.aggregation.tocsr(), operators.conservation[pair_ids]
 
 
 class ODBounds:
@@ -59,90 +49,129 @@ class ODBounds:
     Supply zeros in upper for known forbidden trips. Intrazonal trips are excluded.
     """
 
-    def __init__(self, observations, productions, attractions, *,
-                 lower=None, upper=None, atol=1e-7, feasibility_tol=1e-7):
-        obs = list(observations)
-        if not obs or not np.isfinite(atol) or atol < 0:
+    def __init__(
+        self,
+        observations,
+        productions,
+        attractions,
+        *,
+        lower=None,
+        upper=None,
+        atol=DEFAULT_ACTIVE_ATOL,
+        feasibility_tol=1e-7,
+    ):
+        snapshots = list(observations)
+        if not snapshots or not np.isfinite(atol) or atol < 0:
             raise ValueError("need at least one observation and a finite nonnegative atol")
-        if not np.isfinite(feasibility_tol) or not 1e-10 <= feasibility_tol < 1:
+        if not np.isfinite(feasibility_tol) or not _HIGHS_MIN_TOLERANCE <= feasibility_tol < 1:
             raise ValueError("feasibility_tol must be between 1e-10 and 1 (exclusive at 1)")
         self.tol = feasibility_tol
-        self.n = n = obs[0][0].n
-        self.rows = _vector(productions, n, "productions")
-        self.cols = _vector(attractions, n, "attractions")
+        self.n = n = snapshots[0][0].n
+        self.rows = vector(productions, n, "productions").copy()
+        self.cols = vector(attractions, n, "attractions").copy()
         if abs(self.rows.sum() - self.cols.sum()) > self.tol:
             raise ValueError("inconsistent marginal totals")
         self.ids = ids = np.flatnonzero(~np.eye(n, dtype=bool))
-        self.p = p = len(ids)
-        if not p:
+        self.p = pair_count = len(ids)
+        if not pair_count:
             raise ValueError("at least two zones are required")
-        lo = np.zeros((n, n)) if lower is None else np.array(lower, float, copy=True)
-        hi = np.full((n, n), np.inf) if upper is None else np.array(upper, float, copy=True)
-        if (lo.shape != (n, n) or hi.shape != (n, n)
-                or not np.isfinite(lo).all() or np.isnan(hi).any()
-                or (lo < 0).any() or (lo > hi).any() or lo.diagonal().any()):
+        lower_bounds = np.zeros((n, n)) if lower is None else np.array(lower, float, copy=True)
+        upper_bounds = (
+            np.full((n, n), np.inf) if upper is None else np.array(upper, float, copy=True)
+        )
+        if (
+            lower_bounds.shape != (n, n)
+            or upper_bounds.shape != (n, n)
+            or not np.isfinite(lower_bounds).all()
+            or np.isnan(upper_bounds).any()
+            or (lower_bounds < 0).any()
+            or (lower_bounds > upper_bounds).any()
+            or lower_bounds.diagonal().any()
+        ):
             raise ValueError("invalid OD bounds")
-        i, j = np.unravel_index(ids, (n, n))
-        margins = sp.csr_matrix((np.ones(2*p), (np.r_[i, n+j], np.tile(np.arange(p), 2))),
-                                shape=(2*n, p))
+        origins, destinations = np.unravel_index(ids, (n, n))
+        margins = sp.csr_matrix(
+            (
+                np.ones(2 * pair_count),
+                (np.r_[origins, n + destinations], np.tile(np.arange(pair_count), 2)),
+            ),
+            shape=(2 * n, pair_count),
+        )
         loads, conservation, flows = [], [], []
-        for net, measured in obs:
+        for net, measured in snapshots:
             if net.n != n:
                 raise ValueError("all snapshots must share node IDs")
-            f = _vector(measured, net.m, "link flow")
-            S, C = _graph_blocks(net, f, ids, atol)
-            loads.append(S)
-            conservation.append(C)
-            flows.append(f)
+            link_flow = vector(measured, net.m, "link flow")
+            aggregation, balance = _graph_blocks(net, link_flow, ids, atol)
+            loads.append(aggregation)
+            conservation.append(balance)
+            flows.append(link_flow)
         # Variables are [d, x_1, ..., x_k]. All variables are nonnegative.
         # Each scenario s satisfies S_s x_s = f_s and C_s x_s + d = 0.
-        self.A = sp.bmat([
-            [margins, None],
-            [None, sp.block_diag(loads)],
-            [sp.vstack([sp.eye(p)] * len(obs)), sp.block_diag(conservation)],
-        ], format="csc")
-        self.b = np.concatenate([self.rows, self.cols, *flows, np.zeros(len(obs)*p)])
+        self.A = sp.bmat(
+            [
+                [margins, None],
+                [None, sp.block_diag(loads)],
+                [sp.vstack([sp.eye(pair_count)] * len(snapshots)), sp.block_diag(conservation)],
+            ],
+            format="csc",
+        )
+        self.b = np.concatenate(
+            [self.rows, self.cols, *flows, np.zeros(len(snapshots) * pair_count)]
+        )
         self.bounds = np.zeros((self.A.shape[1], 2))
         self.bounds[:, 1] = np.inf
-        self.bounds[:p, 0] = lo.ravel()[ids]
-        self.bounds[:p, 1] = hi.ravel()[ids]
-        self._solve(np.zeros(p))  # fail immediately on incompatible snapshots
+        self.bounds[:pair_count, 0] = lower_bounds.ravel()[ids]
+        self.bounds[:pair_count, 1] = upper_bounds.ravel()[ids]
+        self._solve(np.zeros(pair_count))  # fail immediately on incompatible snapshots
 
     def _solve(self, weights):
         objective = np.zeros(self.A.shape[1])
-        objective[:self.p] = weights
-        result = linprog(objective, A_eq=self.A, b_eq=self.b, bounds=self.bounds,
-                         method="highs", options={"primal_feasibility_tolerance": self.tol,
-                                                  "dual_feasibility_tolerance": self.tol})
-        if result.status == 2:
+        objective[: self.p] = weights
+        result = linprog(
+            objective,
+            A_eq=self.A,
+            b_eq=self.b,
+            bounds=self.bounds,
+            method="highs",
+            options={
+                "primal_feasibility_tolerance": self.tol,
+                "dual_feasibility_tolerance": self.tol,
+            },
+        )
+        if result.status == _INFEASIBLE:
             raise ValueError("no compatible demand; check observations, margins and tolerances")
         if not result.success:
             raise ArithmeticError(result.message)
-        x = result.x
-        if not np.isfinite(x).all():
+        solution = result.x
+        if not np.isfinite(solution).all():
             raise ArithmeticError("nonfinite solution of the bound problem")
-        x = np.clip(x, self.bounds[:, 0], self.bounds[:, 1])
-        if np.max(abs(self.A @ x - self.b)) > self.tol:
+        solution = np.clip(solution, self.bounds[:, 0], self.bounds[:, 1])
+        if np.max(abs(self.A @ solution - self.b)) > self.tol:
             raise ArithmeticError("balance or link residual exceeds the feasibility tolerance")
         demand = np.zeros((self.n, self.n))
-        demand.flat[self.ids] = x[:self.p]
+        demand.flat[self.ids] = solution[: self.p]
         return demand
 
     def linear_range(self, weights):
         """Return extrema of sum_ij weights[i,j]*D[i,j] and two witnesses."""
-        w = np.asarray(weights, float)
-        if w.shape != (self.n, self.n) or not np.isfinite(w).all():
+        weights_matrix = np.asarray(weights, float)
+        if weights_matrix.shape != (self.n, self.n) or not np.isfinite(weights_matrix).all():
             raise ValueError("use a finite square weight matrix, one weight per OD pair")
-        c = w.ravel()[self.ids]
-        a = self._solve(c)
-        b = self._solve(-c)
-        return DemandRange(float(np.sum(w*a)), float(np.sum(w*b)), a, b)
+        coefficients = weights_matrix.ravel()[self.ids]
+        minimum_demand = self._solve(coefficients)
+        maximum_demand = self._solve(-coefficients)
+        return DemandRange(
+            float(np.sum(weights_matrix * minimum_demand)),
+            float(np.sum(weights_matrix * maximum_demand)),
+            minimum_demand,
+            maximum_demand,
+        )
 
     def range(self, origin, destination):
         """Use zero-based indices. Individual cell bounds are not jointly attainable in general."""
-        if any(not isinstance(i, (int, np.integer)) or isinstance(i, (bool, np.bool_))
-               or not 0 <= i < self.n for i in (origin, destination)):
+        if not is_index(origin, self.n) or not is_index(destination, self.n):
             raise ValueError("invalid OD index")
-        w = np.zeros((self.n, self.n))
-        w[origin, destination] = 1.0
-        return self.linear_range(w)
+        weights_matrix = np.zeros((self.n, self.n))
+        weights_matrix[origin, destination] = 1.0
+        return self.linear_range(weights_matrix)

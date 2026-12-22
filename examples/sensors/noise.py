@@ -1,16 +1,29 @@
 """A paired noise experiment. All observations come from the same model."""
 
 import numpy as np
+from experiment import (
+    CAPACITY_PERCENT,
+    COUNT_SD,
+    FIRST,
+    NAMES,
+    SECONDS_PER_MINUTE,
+    TRUE,
+    design,
+    fit,
+    local_matrix,
+    run,
+)
 
-from experiment import FIRST, NAMES, TRUE, design, fit, local_matrix, run
+DEFAULT_DRAWS = 50
+DEFAULT_SEED = 2026
 
 
-def study(draws=50, sd=0.1, seed=2026):
+def study(draws=DEFAULT_DRAWS, sd=COUNT_SD, seed=DEFAULT_SEED):
     """Compare two candidate sensors at fixed first sensor and equal error variance."""
     if draws < 1 or sd < 0 or not np.isfinite(sd):
         raise ValueError("specify positive draws and nonnegative finite noise")
-    jac = local_matrix(run([0, 0]))
-    scores = design(jac)
+    jacobian = local_matrix(run([0, 0]))
+    scores = design(jacobian)
     ranking = sorted(scores, key=scores.get, reverse=True)
     truth = run(TRUE).base.flow
     # Common noise draws make comparisons between placements paired.
@@ -22,26 +35,28 @@ def study(draws=50, sd=0.1, seed=2026):
         errors = []
         for delta in noise:
             try:
-                p, fitted = fit(truth[selected] + delta, selected)
+                parameters, fitted = fit(truth[selected] + delta, selected)
             except (ArithmeticError, np.linalg.LinAlgError, ValueError):
                 continue
             holdout = fitted.base.flow[unseen] - truth[unseen]
-            errors.append([*(p - TRUE), np.sqrt(np.mean(holdout**2))])
+            errors.append([*(parameters - TRUE), np.sqrt(np.mean(holdout**2))])
         row = {"failed": draws - len(errors)}
         if errors:
-            e = np.array(errors)
+            samples = np.array(errors)
             row.update(
-                wait_mae_seconds=float(np.mean(abs(e[:, 0])) * 60),
-                capacity_mae_pp=float(np.mean(abs(e[:, 1])) * 10),
-                scaled_rmse=float(np.sqrt(np.mean(np.sum(e[:, :2]**2, axis=1)))),
-                mean_heldout_rmse=float(np.mean(e[:, 2])),
+                wait_mae_seconds=float(np.mean(abs(samples[:, 0])) * SECONDS_PER_MINUTE),
+                capacity_mae_pp=float(np.mean(abs(samples[:, 1])) * CAPACITY_PERCENT),
+                scaled_rmse=float(np.sqrt(np.mean(np.sum(samples[:, :2] ** 2, axis=1)))),
+                mean_heldout_rmse=float(np.mean(samples[:, 2])),
             )
         results[NAMES[second]] = row
     return results
 
 
 if __name__ == "__main__":
-    print("Paired trials: 50, Gaussian sd: 0.1 trips, RNG seed: 2026")
+    print(
+        f"Paired trials: {DEFAULT_DRAWS}, Gaussian sd: {COUNT_SD} trips, RNG seed: {DEFAULT_SEED}"
+    )
     for road, result in study().items():
         print(road)
         for key, value in result.items():

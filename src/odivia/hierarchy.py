@@ -6,9 +6,9 @@ import numpy as np
 from scipy.optimize import brentq
 from scipy.special import xlogy
 
-from .balance import Margins
-from .choice import _balance_costs, logsum
-from .network import vector
+from ._validation import MATRIX_NDIM, is_index, vector
+from .balance import Margins, balance_costs
+from .choice import logsum
 
 
 @dataclass(frozen=True)
@@ -18,6 +18,7 @@ class UserType:
     Access may be a scalar, an origin vector or an OD matrix. Infinite
     access forbids this type for a particular origin or OD pair.
     """
+
     modes: tuple[int, ...]
     access: float | np.ndarray = 0.0
 
@@ -32,8 +33,8 @@ class Layer:
 @dataclass(frozen=True)
 class JointEquilibrium:
     trips: tuple[np.ndarray, ...]  # layer -> [type, origin, destination]
-    mode_trips: np.ndarray        # [mode, origin, destination]
-    mode_flows: np.ndarray        # [mode, edge]
+    mode_trips: np.ndarray  # [mode, origin, destination]
+    mode_flows: np.ndarray  # [mode, edge]
     gap: float
     potentials: np.ndarray
     converged: bool
@@ -47,117 +48,198 @@ class JointEquilibrium:
         return self.mode_trips.sum(0)
 
 
-def solve_joint(network, layers, attractions, modes, *, tol=1e-8, max_iter=500):
+DEFAULT_JOINT_LIMIT = 500
+_GAP_ROUNDOFF = 1e-10  # Permit cancellation relative to the potential magnitude.
+
+
+def _access_costs(layer, node_count, mode_count):
+    """Expand each type's scalar, origin vector or OD table to the full grid."""
+    if not layer.types:
+        raise ValueError("a layer needs at least one type")
+    offsets = []
+    for user in layer.types:
+        if not user.modes or not all(is_index(k, mode_count) for k in user.modes):
+            raise ValueError("each type needs valid mode indices")
+        cost = np.asarray(user.access, float)
+        if np.isnan(cost).any() or np.isneginf(cost).any():
+            raise ValueError("invalid access costs")
+        if cost.ndim == 1:
+            cost = cost[:, None]
+        cost = np.broadcast_to(cost, (node_count, node_count)).copy()
+        np.fill_diagonal(cost, np.inf)
+        offsets.append(cost)
+    return np.stack(offsets)
+
+
+def _parallel_splits(network, modes):
+    """Split interchangeable resources only when the cost law admits this rule."""
+    parallel_key = getattr(network.cost, "parallel_key", None)
+    if parallel_key is None:
+        return []
+    groups = {}
+    for edge in range(network.m):
+        key = (network.tail[edge], network.head[edge], parallel_key(edge), modes[:, edge].tobytes())
+        groups.setdefault(key, []).append(edge)
+    splits = []
+    for edges in groups.values():
+        if len(edges) > 1:
+            capacities = network.cost.capacity[edges]
+            splits.append((edges, capacities / capacities.sum()))
+    return splits
+
+
+@dataclass(frozen=True)
+class _Loading:
+    """The three views of an assignment must advance by the same step."""
+
+    trips: tuple[np.ndarray, ...]
+    mode_trips: np.ndarray
+    mode_flows: np.ndarray
+
+    @property
+    def flow(self):
+        return self.mode_flows.sum(0)
+
+    def interpolate(self, candidate, step):
+        def mix(current, proposed):
+            return (1 - step) * current + step * proposed
+
+        return _Loading(
+            tuple(mix(x, y) for x, y in zip(self.trips, candidate.trips, strict=True)),
+            mix(self.mode_trips, candidate.mode_trips),
+            mix(self.mode_flows, candidate.mode_flows),
+        )
+
+
+def _select_modes(layer, distances):
+    """Return mode IDs for each type and OD pair. Ties follow input order."""
+    choices = []
+    for user in layer.types:
+        eligible = np.asarray(user.modes)
+        choices.append(eligible[distances[eligible].argmin(axis=0)])
+    return np.stack(choices)
+
+
+class _JointOracle:
+    """Solve the entropy problem at fixed link times. Reuse the feasible support."""
+
+    def __init__(self, network, layers, attractions, modes):
+        self.network = network
+        self.layers = layers
+        self.modes = np.asarray(modes)
+        if (
+            not layers
+            or self.modes.ndim != MATRIX_NDIM
+            or not len(self.modes)
+            or self.modes.shape[1] != network.m
+            or self.modes.dtype.kind != "b"
+        ):
+            raise ValueError("specify layers and a boolean mode-by-edge matrix")
+        self.productions = np.stack(
+            [vector(layer.productions, network.n, "productions") for layer in layers]
+        )
+        self.attractions = vector(attractions, network.n, "attractions")
+        self.scales = np.array([layer.gamma for layer in layers], float)
+        if not np.isfinite(self.scales).all() or (self.scales <= 0).any():
+            raise ValueError("every layer needs a positive entropy scale")
+        self.row_scales = np.repeat(self.scales, network.n)
+        self.access = [_access_costs(layer, network.n, len(self.modes)) for layer in layers]
+        # Unavailable cells carry zero mass. Avoid multiplying 0 by infinity.
+        self.linear = [np.where(np.isfinite(cost), cost, 0.0) for cost in self.access]
+        self.splits = _parallel_splits(network, self.modes)
+        self.margins = None
+
+    def _distribute(self, distances, choices):
+        aggregate_costs, shares = [], []
+        for modes, access, scale in zip(choices, self.access, self.scales, strict=True):
+            best = np.take_along_axis(distances, modes, axis=0)
+            cost, probabilities = logsum(np.moveaxis(best + access, 0, -1), alpha=1 / scale)
+            aggregate_costs.append(cost)
+            shares.append(np.moveaxis(probabilities, -1, 0))
+        costs = np.vstack(aggregate_costs)
+        if self.margins is None:
+            self.margins = Margins(self.productions.ravel(), self.attractions, np.isfinite(costs))
+        demand = balance_costs(costs, self.margins, self.row_scales)
+        demand = demand.reshape(len(self.layers), self.network.n, self.network.n)
+        trips = tuple(prob * volume for prob, volume in zip(shares, demand, strict=True))
+        for by_type, access, volume, modes in zip(trips, self.access, demand, choices, strict=True):
+            reachable = np.isfinite(np.take_along_axis(distances, modes, axis=0))
+            if ((by_type == 0) & (volume > 0) & np.isfinite(access) & reachable).any():
+                raise FloatingPointError("type weights underflowed; check entropy scales")
+        return trips
+
+    def load(self, times):
+        trees = [self.network.shortest(times, available) for available in self.modes]
+        distances = np.stack([distance for distance, _ in trees])
+        choices = [_select_modes(layer, distances) for layer in self.layers]
+        trips = self._distribute(distances, choices)
+        mode_trips = np.zeros_like(distances)
+        for mode in range(len(self.modes)):
+            for by_type, winners in zip(trips, choices, strict=True):
+                mode_trips[mode] += np.where(winners == mode, by_type, 0).sum(0)
+        mode_flows = np.stack(
+            [
+                self.network.load(volume, parents)
+                for volume, (_, parents) in zip(mode_trips, trees, strict=True)
+            ]
+        )
+        for edges, weights in self.splits:
+            mode_flows[:, edges] = mode_flows[:, edges].sum(1, keepdims=True) * weights
+        return _Loading(trips, mode_trips, mode_flows)
+
+    def choice_value(self, loading):
+        return sum(
+            (cost * volume + scale * (xlogy(volume, volume) - volume)).sum()
+            for scale, cost, volume in zip(self.scales, self.linear, loading.trips, strict=True)
+        )
+
+    def line_search(self, current, candidate):
+        """Minimize the joint potential along a feasible segment."""
+        base_flow, target_flow = current.flow, candidate.flow
+        flow_change = target_flow - base_flow
+        changes = [y - x for x, y in zip(current.trips, candidate.trips, strict=True)]
+
+        def slope(step):
+            times = self.network.cost((1 - step) * base_flow + step * target_flow)
+            derivative = times @ flow_change
+            for scale, cost, old, new, change in zip(
+                self.scales, self.linear, current.trips, candidate.trips, changes, strict=True
+            ):
+                volume = (1 - step) * old + step * new
+                derivative += (cost * change + scale * xlogy(change, volume)).sum()
+            return derivative
+
+        return 1.0 if slope(1) <= 0 else brentq(slope, 0, 1)
+
+
+def solve_joint(network, layers, attractions, modes, *, tol=1e-8, max_iter=DEFAULT_JOINT_LIMIT):
     """Minimize the potential in Theorem 1.6 by partial linearization.
 
-    modes[k,e] indicates whether vehicle k may use link e. A common edge
-    means common congestion. Use parallel links for independent resources.
-    tol is an absolute gap in potential units. Routes within a type use
-    minimum cost, while types receive conditional logit shares.
+    modes[k,e] indicates whether mode k may use link e. A shared link has
+    common congestion. tol bounds the absolute gap in potential units.
     """
-    n = network.n
-    modes = np.asarray(modes)
-    if (modes.ndim != 2 or modes.shape[1] != network.m or modes.dtype.kind != "b"
-            or not len(modes) or not layers):
-        raise ValueError("specify layers and a boolean mode-by-edge matrix")
-    if not (0 < tol < np.inf) or not isinstance(max_iter, int) or max_iter < 0:
+    if not 0 < tol < np.inf or not isinstance(max_iter, int) or max_iter < 0:
         raise ValueError("invalid joint solver parameters")
-    l = np.stack([vector(a.productions, n, "productions") for a in layers])
-    w = vector(attractions, n, "attractions")
-    scale = np.array([a.gamma for a in layers], float)
-    if not np.isfinite(scale).all() or (scale <= 0).any():
-        raise ValueError("every layer needs a positive entropy scale")
-    access = []
-    for layer in layers:
-        if not layer.types:
-            raise ValueError("a layer needs at least one type")
-        offsets = []
-        for user in layer.types:
-            if not user.modes or any(not isinstance(k, (int, np.integer)) or
-                                     not 0 <= k < len(modes) for k in user.modes):
-                raise ValueError("each type needs valid mode indices")
-            c = np.asarray(user.access, float)
-            if np.isnan(c).any() or np.isneginf(c).any():
-                raise ValueError("invalid access costs")
-            c = np.broadcast_to(c[:, None] if c.ndim == 1 else c, (n, n)).copy()
-            np.fill_diagonal(c, np.inf)
-            offsets.append(c)
-        access.append(np.array(offsets))
-
-    # Interchangeable parallel links have equal travel times at equal
-    # volume/capacity ratios. Resolve this tie exactly in every oracle.
-    groups = {}
-    cost = network.cost
-    for e in range(network.m):
-        key = (network.tail[e], network.head[e], cost.free_time[e],
-               cost.alpha[e], cost.beta[e], modes[:, e].tobytes())
-        groups.setdefault(key, []).append(e)
-    splits = [(ids, cost.capacity[ids] / cost.capacity[ids].sum())
-              for ids in groups.values() if len(ids) > 1]
-
-    def oracle(times, poly):
-        # One shortest-path forest per vehicle mode. Vehicle choice inside
-        # a type uses its cheapest available route across allowed networks.
-        trees = [network.shortest(times, available) for available in modes]
-        distances = np.stack([tree[0] for tree in trees])
-        aggregate, shares, choices = [], [], []
-        for r, layer in enumerate(layers):
-            winners = []
-            for user in layer.types:
-                ids = np.asarray(user.modes)
-                winners.append(ids[distances[ids].argmin(axis=0)])
-            choices.append(np.stack(winners))
-            best = np.take_along_axis(distances, choices[-1], axis=0)
-            value, prob = logsum(np.moveaxis(best + access[r], 0, -1), alpha=1 / scale[r])
-            aggregate.append(value)
-            shares.append(np.moveaxis(prob, -1, 0))
-        c = np.vstack(aggregate)
-        if poly is None:
-            poly = Margins(l.ravel(), w, np.isfinite(c))
-        od = _balance_costs(c, poly, np.repeat(scale, n)).reshape(len(layers), n, n)
-        x = tuple(p * a for p, a in zip(shares, od))
-        for a, fixed, volume, winning in zip(x, access, od, choices):
-            if ((a == 0) & (volume > 0) & np.isfinite(fixed)
-                    & np.isfinite(np.take_along_axis(distances, winning, axis=0))).any():
-                raise FloatingPointError("type weights underflowed; check entropy scales")
-        md = np.zeros_like(distances)
-        for k in range(len(modes)):
-            for a, winning in zip(x, choices):
-                md[k] += np.where(winning == k, a, 0).sum(0)
-        mf = np.stack([network.load(a, tree[1]) for a, tree in zip(md, trees)])
-        for ids, weights in splits:
-            mf[:, ids] = mf[:, ids].sum(1, keepdims=True) * weights
-        return (x, md, mf), poly
-
-    linear = [np.where(np.isfinite(a), a, 0.0) for a in access]
-
-    def choice_value(trips):
-        return sum((c * x + g * (xlogy(x, x) - x)).sum()
-                   for g, c, x in zip(scale, linear, trips))
-
-    (trips, md, mf), poly = oracle(network.cost.free_time, None)
+    oracle = _JointOracle(network, layers, attractions, modes)
+    current = oracle.load(network.cost.free_time)
     history = []
-    for k in range(max_iter + 1):
-        flow = mf.sum(0)
+    for iteration in range(max_iter + 1):
+        flow = current.flow
         times = network.cost(flow)
-        value = choice_value(trips)
+        value = oracle.choice_value(current)
         history.append(network.cost.integral(flow).sum() + value)
-        (other, yd, yf), _ = oracle(times, poly)
-        df = yf.sum(0) - flow
-        gap = float(value - choice_value(other) - df @ times)
-        if not np.isfinite(gap) or gap < -max(tol, 1e-10 * abs(history[-1])):
+        candidate = oracle.load(times)
+        gap = float(value - oracle.choice_value(candidate) - (candidate.flow - flow) @ times)
+        if not np.isfinite(gap) or gap < -max(tol, _GAP_ROUNDOFF * abs(history[-1])):
             raise ArithmeticError("invalid joint gap; check numerical scaling")
-        if gap <= tol or k == max_iter:
-            return JointEquilibrium(trips, md, mf, max(gap, 0.0), np.array(history), gap <= tol)
-        dx = [y - x for x, y in zip(trips, other)]
-
-        def slope(a):
-            result = network.cost((1-a) * flow + a * yf.sum(0)) @ df
-            for g, c, x, y, h in zip(scale, linear, trips, other, dx):
-                result += (c * h + g * xlogy(h, (1-a) * x + a * y)).sum()
-            return result
-
-        step = 1.0 if slope(1) <= 0 else brentq(slope, 0, 1)
-        trips = tuple((1-step)*x + step*y for x, y in zip(trips, other))
-        md = (1-step)*md + step*yd
-        mf = (1-step)*mf + step*yf
+        if gap <= tol or iteration == max_iter:
+            return JointEquilibrium(
+                current.trips,
+                current.mode_trips,
+                current.mode_flows,
+                max(gap, 0.0),
+                np.array(history),
+                gap <= tol,
+            )
+        step = oracle.line_search(current, candidate)
+        current = current.interpolate(candidate, step)

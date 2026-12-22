@@ -1,5 +1,12 @@
 # Release notes
 
+## Unreleased
+
+- Support separable cost laws through the LinkCost protocol, including link removal and optional derivatives with respect to capacity.
+- Share shortest-path and conservation operators between sensitivity analysis and OD bounds. Keep the two formulations’ different row selections.
+- Separate network loading, price balancing, time-grid construction and the recovery update. Reject boolean link, zone, sensor and mode indices where integer IDs are required.
+- Add an affine-cost example in the tests and automate linting and formatting checks with Ruff.
+
 ## 0.3.0 · First standalone release
 
 The version follows the local 0.2 and 0.3 development builds. This is the first release under the Odivia name. Use `import odivia`. [Migration from pytraffic](docs/migration.md) and [acknowledgements](CREDITS.md) describe the starting point and the differences.
