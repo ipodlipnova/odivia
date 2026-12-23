@@ -11,7 +11,7 @@ from .network import BPR, Network
 from .recovery import Recovery, recover
 from .sensitivity import Sensitivity, active_edges
 
-__version__ = "0.3.1"
+__version__ = "0.3.2"
 
 __all__ = [
     "BPR",

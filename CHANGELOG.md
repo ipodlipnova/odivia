@@ -1,5 +1,10 @@
 # Release notes
 
+## 0.3.2 · Joint equilibrium example
+
+- Check car demand in `examples/joint.py` against an independent scalar solution using a tolerance derived from the potential gap. The example also checks convergence and the equal flow split between identical roads.
+- Document the reference calculation and the volume tolerance in [Numerical validation](docs/validation.md). The solver and its default settings are unchanged.
+
 ## 0.3.1 · Numerical safeguards
 
 - Check that loaded links and the total excess travel cost are compatible with the active graph before computing sensitivities. Inexact calculations require an explicit opt-in when a check fails.
