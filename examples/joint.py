@@ -16,10 +16,19 @@ road_count = 5
 car = np.arange(network.m) < road_count
 modes = np.stack([car, ~car])
 workers = Layer([1, 1, 0, 0], (UserType((0,)), UserType((1,))))
-eq = solve_joint(network, [workers], [0, 0, 1, 1], modes, tol=1e-11)
-print("Congested car demand:", eq.mode_trips[0, 0, 2])
+gap_tol = 1e-11
+eq = solve_joint(network, [workers], [0, 0, 1, 1], modes, tol=gap_tol)
+if not eq.converged or not 0 <= eq.gap <= gap_tol:
+    raise ArithmeticError(f"Single-layer equilibrium missed the target gap: {eq.gap}")
+car_demand = eq.mode_trips[0, 0, 2]
+print("Congested car demand:", car_demand)
 print("Potential history:", eq.potentials)
-np.testing.assert_allclose(eq.mode_trips[0, 0, 2], 0.476204644, atol=1e-8)
+
+# Unit productions and gamma = 1 give entropy curvature of at least one.
+# See docs/validation.md for the independent scalar solution and the volume tolerance.
+volume_tol = np.sqrt(2 * gap_tol)
+np.testing.assert_allclose(car_demand, 0.4762046438154, rtol=0, atol=volume_tol)
+np.testing.assert_allclose(eq.flow[:2], car_demand / 2, rtol=0, atol=1e-12)
 
 # A second layer with a different scale and eligibility. The first type
 # takes the cheapest available mode. The second pays one extra minute.

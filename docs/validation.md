@@ -7,9 +7,27 @@ The results below are new runs with this package. The reference for the protocol
 Run `python -m unittest discover -v` and the examples from the project root.
 
 - **Parallel links.** At demand 4 the two flows are 3 and 1. Their marginal responses are $2/3$ and $1/3$. The fraction of trips on each link differs from its marginal response. At demand 1 the derivative of the first flow changes from 1 to $2/3$. The positivity diagnostic is zero at that switch.
-- **Joint equilibrium.** The two-origin, two-destination example in `examples/joint.py` gives congested car volume 0.476204644. Two parallel links split it equally. A second experiment changes the layer scales and mode eligibility.
+- **Joint equilibrium.** In [the two-origin example](../examples/joint.py), the reference car volume from origin 0 to destination 2 is approximately 0.476205. Two identical roads split it equally. A second experiment changes the layer scales and mode eligibility.
 - **Aggregate recovery.** In `examples/inverse.py` simulated diagonal-block trips are 60.13317 and off-diagonal entries are 39.86683. Starting at 50 per cell, the selected matrix has entries 60.13561 and 39.86439. This simple case has one free scalar after balancing.
 - **Capacity prices.** With 1.5 trips and two departure slots, increasing the last slot capacity by 0.01 reduces the objective by 0.005. Its multiplier is 0.5.
+
+### Reference for the single-layer joint equilibrium
+
+Let $x$ be the car volume on the congested connection. Each road carries $x/2$ and has capacity 0.225. Relative to the fixed travel time of 12, the car choice has weight
+
+$$
+w(x) = \exp\left(12 - 9\left[1 + 0.15(x/0.45)^4\right]\right).
+$$
+
+The combined car and transit weight is $1+w$ for that pair and 2 for each other pair. Balancing the two-by-two matrix to unit row and column sums gives diagonal demand $\sqrt{1+w}/(\sqrt{1+w}+\sqrt{2})$. Multiplying by the car share $w/(1+w)$ gives the scalar equation
+
+$$
+x = \frac{w(x)}{1+w(x)+\sqrt{2(1+w(x))}}.
+$$
+
+Solving on $[0,1]$ gives $x \approx 0.4762046438154$ independently of the joint solver.
+
+The stopping tolerance bounds a potential gap. In this example every type volume $d$ is at most one and the entropy scale is one, so the entropy curvature $1/d$ is at least one on the positive support. With exact balances and an exact oracle, strong convexity bounds the error in a single type volume by $\sqrt{2\,\mathrm{gap}}$. Here only one type takes the car. The example checks convergence at a gap of at most $10^{-11}$ and uses $\sqrt{2\cdot 10^{-11}}$ as its absolute volume tolerance. It checks the equal split separately to $10^{-12}$.
 
 ## Sioux Falls derivatives
 
